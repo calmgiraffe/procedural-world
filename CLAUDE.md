@@ -1,0 +1,60 @@
+# Procedural World
+
+An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for rendering, Vite. All generation code (noise, terrain, erosion, biomes, vegetation, physics) is our own. See README.md for how the pipeline works.
+
+## Commands
+- `npm run dev`: dev server at http://localhost:5173 (`?seed=N&debug=1` exposes `window.__world`)
+- `npm run build`: both tsconfigs type-checked, then `vite build` into `dist/`
+- `npm test`: Node unit tests in `tests/`. These cover chunk seams, determinism, erosion and vegetation.
+- `npm run walktest`: checks in the running app (headless Chrome): walking physics, collision, swimming
+- `npm run perf [-- --unthrottled | --gate]`: frame-time benchmark at 2560×1440
+- `npm run shots -- <name> [--only=a,b] [--size=WxH] [--preview]`: screenshot presets into `screenshots/<name>/`
+- **`npm run verify`**: the gate every step must pass before a commit. It runs the build, tests, walktest and the perf gate (about 70 s). `--quick` runs only the build and tests.
+
+## How we work (see docs/PLAN.md)
+- One step at a time. Before a stage, agree on its verification with the user and write it into docs/PLAN.md.
+- After each step:
+  1. Run `npm run verify` plus the stage's agreed checks.
+  2. Commit.
+  3. Tick the step in docs/PLAN.md and log decisions or deviations there.
+  4. The user runs `/clear`.
+- Never put progress in your head only: a fresh session knows only CLAUDE.md, docs/PLAN.md and the code.
+- If a step can only pass by changing the plan, stop and ask.
+- Screenshots: use only the presets the stage needs, at the agreed size (default 1024x576; full size only for fine detail). Don't re-shoot the same view repeatedly. `screenshots/` is git-ignored.
+- Prefer numeric checks (tests, walktest, perf gate) over screenshots wherever a property can be measured.
+
+## Rules that must hold
+- **Strict TypeScript, no `any`.** Uses TS 7 with `erasableSyntaxOnly`, so no enums or parameter properties. Imports use `.ts` extensions.
+- **Determinism:** generation is a pure function of (seed, world position).
+  - Use only integer hashing from `src/core/rng.ts` and noise from `src/noise/`.
+  - Never use `Math.random`, and never let results depend on order.
+- **Chunk borders must be bit-identical.**
+  - Anything that changes terrain after erosion (planned rivers, roads, town pads) must be a deterministic per-sample function of world position.
+  - It must also be applied to the padded margin.
+  - The seam tests in `tests/terrain.test.ts` enforce this.
+- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/` and `vegetation/{placement,species,models}.ts`. They run in workers and in Node tests.
+- **Floating origin:** render space is world minus an origin that is a multiple of 1024 m; y is never shifted. Textures tile at sizes that divide 1024 m.
+- **Performance:** 60 FPS at 1440p on an M-series Mac. No per-frame allocations in hot paths. Every shader program is compiled at start-up (`App.warmUpShaders`); the perf gate fails if a program compiles mid-game.
+
+## Code map
+- `src/app.ts`: wires the systems together, frame loop, debug API (`installDebugApi`)
+- `src/terrain/`:
+  - heightfield (`TerrainShape`), erosion, `chunkGen` (worker-side generation)
+  - `workerPool` / `chunk.worker`, `chunkManager` (loading, LOD, upload budget)
+  - `lodGrids` + `shaders/displace.glsl`, `terrainMaterial` + `shaders/terrain.frag.glsl`
+- `src/biomes/biomes.ts`: biome weights. One table produces both the CPU version and the GLSL (`biomeGlsl`).
+- `src/vegetation/`:
+  - placement (runs in workers), species, models
+  - `vegetation.ts`: instanced drawing; the simplified and distant models are read from a texture by vertex index
+  - `grass.ts`
+- `src/water/`: sea-level plane, depth atlas, planar reflection
+- `src/sky/`: atmosphere lookup table, sun and moon, shadows, fog uniforms (`shaders/world.glsl`)
+- `src/render/hdrPipeline.ts`: half-float MSAA target and tone mapping
+- `src/player/`: fly and walk controllers; `WalkWorld` is the collision interface
+- `scripts/`: Playwright shots, perf, walktest, verify. `tests/`: Node tests (no framework).
+
+## Gotchas
+- After teleporting the camera in a script, call `waitFrames(page, 3)` before `waitSettled`, or the old position still looks settled.
+- `smoothstep(a, b, x)` with `a >= b` is undefined in GLSL. Guard ranges.
+- Timer queries are unreliable on ANGLE Metal; measure with `npm run perf -- --unthrottled` instead.
+- Headless Chrome uses the real GPU (ANGLE Metal) through `scripts/browser.ts`.

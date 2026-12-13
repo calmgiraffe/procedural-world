@@ -1,0 +1,328 @@
+# Plan: biomes, rivers, roads, towns, landmarks, sound
+
+## How we work
+For each stage:
+1. **Agree on verification first.** Before a stage starts, we discuss and fill in its *Verification* block below:
+   - the numeric tests to add
+   - the screenshot presets, with their size and count
+   - the performance limit
+
+   Nothing starts until it's agreed.
+2. **Build it in steps.** Each stage is split into 2–4 steps, each small enough for one session.
+3. **Verify each step.** Run `npm run verify` (build, all unit tests, walktest and the perf gate, so earlier stages are re-checked too), plus that stage's agreed checks.
+4. **Commit when it passes.** Tick the step below and add any decisions or deviations to the *Decision log*.
+5. **`/clear`**, then start the next step in a fresh session from CLAUDE.md and this file.
+
+When something fails:
+- **Numeric checks** are hard pass/fail. I fix the code until they pass; I don't loosen the check.
+- **Visual problems:** I fix the obvious ones, then commit and list the key screenshots in my report so you can spot-check them.
+- **Plan conflicts:** if a step can only pass by changing the plan, I stop and ask.
+
+## Status
+- [ ] **A. Biomes:** A1 region map, weights and tests · A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
+- [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
+- [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
+- [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
+- [ ] **E. Landmarks:** E1 placement rules · E2 models
+- [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
+
+## Verification per stage (to be agreed before each stage)
+Everything below is **my draft**; we finalise each block together before its stage starts. `npm run verify` always runs as well.
+
+- **A. Biomes**
+  - Tests:
+    - weights sum to 1
+    - hot biomes never touch cold ones (sampled over a 40 km area)
+    - border transitions 50–100 m wide
+    - `biomeWeightsAt` matches the worker's textures
+  - Screenshots: 6 biome-border aerials at 1024x576, plus 1 mesa close-up at full size.
+  - Perf gate: unchanged.
+- **B. Rivers and lakes**
+  - Tests:
+    - water levels never rise downstream
+    - every river ends at ocean or a lake
+    - channel terrain sits below water level
+    - neighbouring region plans agree
+    - chunk seams stay identical where a river crosses
+  - Walktest: swim in a river and a lake.
+  - Screenshots: 1 river aerial, 1 eye-level river, 1 lake.
+- **C. Roads**
+  - Tests:
+    - both regions compute the same gates
+    - roads connect towns and gates
+    - grade ≤ 12% except on bridges
+    - seams stay identical where a road crosses
+  - Screenshots: 1 switchback, 1 bridge, 1 network aerial.
+- **D. Towns**
+  - Tests:
+    - building counts match each size class
+    - no town in tundra or alpine
+    - footprints are flat
+    - buildings face the street
+  - Walktest: a wall blocks walking.
+  - Perf: frame time at street level in the busiest town (report p50/p99).
+  - Screenshots: street-level and aerial views of each town size, plus a desert town and a forest town.
+- **E. Landmarks**
+  - Tests: each placement rule holds; every landmark is reachable by its branch road where planned.
+  - Screenshots: 1 per landmark.
+- **F. Sound**
+  - Tests: an offline audio check (OfflineAudioContext) that each biome's ambience gain follows the biome weights, that M mutes, and that footstep surfaces are classified correctly.
+  - Plus a manual listening pass by you.
+
+## Decision log
+_(Each step adds what was decided or changed, with the date.)_
+
+## Context
+The procedural world is finished and runs at 60 FPS at 1440p:
+- 7 biomes chosen by climate thresholds
+- water only at sea level
+- vegetation, grass and walking
+
+This extension adds:
+- Minecraft-style biome regions that change the terrain's shape
+- rivers and lakes
+- a road network
+- abandoned towns
+- landmarks
+- Web Audio
+
+The hard problem is consistency. Rivers, roads and towns span many 256 m chunks, but each chunk is generated on its own in a worker. Every feature must come out identical on both sides of every chunk border, and all existing systems must keep working.
+
+---
+
+## 1. Determinism model and pass order
+
+**Layer 0: point functions.**
+- Pure functions of (seed, x, z), runnable on any thread: climate, biome regions, base height including biome shape modifiers.
+- They stay bit-identical in every worker, as now: integer hashing, no dependence on order.
+
+**Layer 1: region plans.**
+- Each 8 km × 8 km region is planned once, by one worker. The main thread then broadcasts the plan to every worker and keeps a copy for rendering, audio and collision.
+- A plan uses only Layer 0, so whoever computes it gets the same result.
+- How each feature crosses region borders:
+  - **Rivers:** a node graph. Each node's outflow depends only on its 3×3 neighbours. River size comes from a capped walk upstream. Both of these are local, so neighbouring regions compute identical shared rivers.
+  - **Towns and landmarks:** sites are kept at least 400 m inside region edges, so they never span two regions.
+  - **Roads:** each region edge has deterministic *gates*. Both regions pick the same gates by scoring the same candidate points along the shared edge. Each region's roads (MST plus A*) stay inside the region and end exactly at its gates, so a road crossing a border continues seamlessly.
+
+**Layer 2: chunks.**
+- base height → erosion (unchanged; its margin keeps borders consistent) → **overlays** → normals, textures, vegetation and props.
+- Overlays: river carving, road grading, town and landmark pads. They are deterministic per-sample functions of world position and of plan geometry, applied after erosion and to the padded margin as well. Chunk borders therefore stay bit-identical; the seam tests will cover this.
+
+**Region plan passes, in order:**
+1. A 32 m height grid over the region plus a 1 km margin, from Layer 0.
+2. River graph, rivers and lakes.
+3. Town sites, sizes and main-street axes, plus landmark candidates.
+4. Edge gates.
+5. Road graph: MST over towns and gates, plus loop edges, plus branches to the dam, lighthouse and mine.
+6. A* routing → smoothing → grade-limited elevation profile → bridges, guardrail spans and pole lines.
+7. Town layouts; the through-road is the main street.
+8. Final landmarks: bridges at crossings, dam reservoirs.
+
+**Scheduling:**
+- A new `RegionManager` on the main thread plans regions within the load radius plus 2 km, nearest first, using the existing worker pool with a new job type.
+- A chunk job goes out only once every region overlapping the chunk plus 300 m is ready.
+- Start-up gains about 1–2 s, because the spawn regions are planned in parallel first.
+- R (new seed) clears all region caches.
+
+New code lives in:
+- `src/world/` (region planning: `regionPlan.ts`, `rivers.ts`, `roads.ts`, `towns.ts`, `landmarks.ts`, `regionManager.ts`)
+- `src/towns/` (building geometry)
+- `src/audio/`
+
+Files that change:
+- `workerProtocol.ts`, `workerPool.ts`, `chunk.worker.ts` (region jobs, plan broadcast and caching)
+- `chunkManager.ts` (waits for regions)
+- `chunkGen.ts` (overlays, new outputs)
+
+---
+
+## 2. Stage designs (build in this order)
+
+### A. Biomes
+- **Biome set:** grassland/meadow, deciduous forest, taiga, tundra, alpine, desert, mesa, marsh, rainforest, coast. Ocean stays as the area under water.
+- **Regional biomes:**
+  - Jittered Voronoi cells about 1.8 km across, looked up through a domain warp (±250 m) so borders are organic.
+  - Each cell's biome comes from a Whittaker-style table, using the low-frequency temperature (~30 km scale) and moisture (~20 km) at the cell's site, plus the site's base height (marsh only when low, mesa only when dry and warm).
+- **Neighbours stay plausible:** neighbouring cells differ by at most about 3 °C, while temperature classes are at least 8 °C wide. Hot biomes (desert, mesa, rainforest) therefore never touch cold ones (tundra, taiga, alpine snow). A test checks this.
+- **Blending:** each cell's weight is proportional to max(0, 1 − (dᵢ − d_min)/150 m) over the 3×3 cells, then normalised. This gives a border transition of about 75 m.
+- **Overlays computed per sample:** these are identical on the CPU and GPU, using GLSL generated from TypeScript as now:
+  - ocean: height < 0
+  - coast: the shoreline band, with beaches where it is gentle and cliffs where it is steep
+  - alpine: above a treeline that depends on temperature, with snow higher up
+- **`biomeWeightsAt(x, z)`:** a main-thread API for audio and the HUD.
+- **Shape modifiers:** blended by weight inside `TerrainShape.compose`:
+  - mesa: flat-topped plateaus with terraced cliffs
+  - marsh: flattened to about 0.4 m, with noise dips below 0 that hold standing water at sea level
+  - alpine: extra sharp ridged octaves
+  - desert: dunes
+  - grassland: gentler hills
+  - tundra: flatter
+- **GPU:**
+  - Workers write per-chunk biome weight textures at 8 m (33×33, two RGBA8).
+  - The terrain shader blends a per-biome material table: grass colour, litter, sand, rock colour, *mesa red height bands*, snow, marsh mud and wetness.
+  - This replaces today's climate-threshold `biomeGlsl()`, keeping shader cost about the same.
+- **Vegetation:** odds per species per biome, plus new species: reeds (marsh), jungle tree (rainforest), dead tree (desert, mesa, tundra). Grass density, height and colour follow the biome weights through the grass window.
+- **Fog and sky tint:** each biome has a tint and a density scale. They are blended at the camera and eased over about 2 s into the world uniforms used by `world.glsl` fog and the sky dome.
+- **Also updated:** HUD label, `findBiome`, screenshot presets, spawn (avoids marsh).
+- **Files:** `src/biomes/biomes.ts` (rewrite), `src/biomes/regions.ts` (new), `heightfield.ts`, `chunkGen.ts`, `terrain.frag.glsl`, `terrainMaterial.ts`, `vegetation/{placement,species,models}.ts`, `grass*`, `sky/environment.ts`, `shaders/world.glsl`.
+
+### B. Rivers and lakes
+- **River graph:**
+  - A node lattice with 512 m spacing; each node's elevation E is the Layer 0 height there. Each node drains to its lowest of 8 neighbours.
+  - A node with no lower neighbour, above sea level, becomes a **lake**. The lake level is the spill height; the flood fill is bounded to about 3 km. The outflow continues from the spill node.
+- **River size:** upstream node count weighted by moisture, found by a deterministic upstream walk capped at 600 nodes. A river exists above a threshold. Width runs from 4 to 40 m, growing with √(upstream count).
+- **Geometry:**
+  - Segments run node to node, smoothed and given seeded meanders.
+  - Water level per vertex is the running minimum of E along the path, so it never rises downstream.
+- **Carving (chunk overlay):**
+  - The bed sits a depth below the water level.
+  - Valley banks blend back to the terrain with a sloped profile.
+  - Carving only ever lowers terrain.
+- **Water rendering:** the water system is generalised:
+  - The depth atlas becomes RG8: depth relative to the *local* water surface (sea, lake or river), plus a calm/inland flag.
+  - Workers emit river ribbons per chunk, with a flow-direction attribute, and flat lake quads.
+  - Both use the water material in a "fresh" mode: sky reflection instead of the sea-level mirror, flow-scrolled normals, foam on rapids, no surf bands.
+  - Marsh pools use the calm flag.
+- **`waterLevelAt(x, z)`:** a main-thread query over sea, lakes and rivers. Walking (wading and swimming in rivers and lakes) and the underwater state use it.
+- **Vegetation:** removed from channels; reeds along banks.
+
+### C. Roads
+- **Gates:** candidates every 200 m along each region edge. The gate is the flattest dry candidate. It is active when both regions have towns, judged from cheap site scoring both regions can compute.
+- **Graph:** MST over towns and gates (Euclidean), plus up to 2 short loop edges, plus branches to the dam, lighthouse and mine.
+- **A\* routing:**
+  - On the region's 32 m grid with 16 move directions.
+  - Cost = length × (1 + k·max(0, grade − 4%)²), with a hard 12% maximum grade, so switchbacks appear on hills.
+  - Rivers may only be crossed where they are ≤ 25 m wide, with a bridge cost, so narrow sections win.
+  - Ocean and lakes are forbidden.
+  - Cells already used by a road cost less, so roads merge.
+- **After routing:**
+  - The path is smoothed, with a minimum curve radius.
+  - The elevation profile follows the terrain but is smoothed and grade-limited. A chunk overlay grades the road bed and 4 m shoulders, giving cuts and fills.
+  - Bridge decks sit above the river level.
+- **Rendering:**
+  - A per-chunk **road mask texture** (RGBA8 at 2 m: signed distance, asphalt or dirt, crack/age), read by the terrain shader.
+  - Cracked asphalt with faded lines near towns, dirt with ruts further out.
+  - It hugs the terrain at every level of detail with no z-fighting.
+- **Props:** guardrails where the ground beside the road drops more than 4 m, and telephone pole lines (45 m spacing, with wires) along roads chosen by seed. Both are instanced.
+
+### D. Towns
+- **Sites:** on a 1.6 km jittered grid inside each region.
+  - Ground must be flat: under 6% slope across the footprint.
+  - Biome must be grassland, desert, forest edge or plains, never tundra, alpine or steep ground.
+  - Sites score higher near rivers (150–600 m) or road crossings.
+  - Towns are at least 1.5 km apart.
+- **Sizes:** hamlet 4–6 buildings, village 10–20, town 25–40 with a square.
+- **Layout:**
+  - The main-street axis follows the flattest direction, and roads route to the street ends.
+  - Lots line both sides, with buildings facing the street.
+  - Towns get 1–3 perpendicular side streets.
+  - The square holds the church, store, school, gas station and water tower.
+- **Buildings:** assembled from modular parts with seeded variation in size, storeys, colours and roof pitch:
+  - walls with window and door insets
+  - gable, hip or flat roofs, porches
+  - a steeple for the church
+  - a gas canopy with pumps
+  - a gambrel roof for barns
+  - a water tower: a tank on legs, kept in a cheap far version so it shows from a distance
+- **Decay:** varies per building:
+  - missing roof panels
+  - broken or boarded windows
+  - partial collapse into rubble
+  - leaning fences
+  - rusted cars
+  - overgrowth
+- **Biome tint:** bleached in the desert, mossy in forest and rainforest.
+- **Rendering:**
+  - Workers build merged geometry, one draw call per chunk.
+  - Props are instanced: fences, cars, poles.
+  - Back faces are dark, so broken windows show a dark interior.
+- **Terrain:** pads under streets and lots; vegetation and grass suppressed there, except overgrowth.
+- **Walking:** building footprints are solid boxes (buildings can't be entered). Streets and porches set the footstep surface.
+
+### E. Landmarks
+Placement is deterministic per region. Each type appears at most once per region, and only by seeded chance:
+
+| Landmark | Where it goes |
+|---|---|
+| Lighthouse | Headland: ocean in ≥ 3 of 8 directions within 400 m, at a local high point. Lantern glow at night. |
+| Stone arch bridge | Road–river crossings at narrow sections. Arch count follows width. |
+| Fire lookout tower | Forested peaks with prominence over 60 m. |
+| Windmill, or a row of 3–6 rusted turbines | Open grassland. Some turbines turn slowly, some are broken. |
+| Concrete dam with reservoir | Narrow river valley: under 400 m wide at +30 m. Reservoir is a lake at crest level, flood-filled upstream. Spillway flows into the river below. |
+| Mine entrance | A mesa or rocky cliff beside flat ground. Timber portal, rails, carts, spoil heap. |
+
+Branch roads to the dam, lighthouse and mine come from Stage C. Landmark candidates are chosen before roads are routed.
+
+### F. Sound (`src/audio/`)
+- **Engine:**
+  - The AudioContext starts on the first click.
+  - Master gain, with a volume slider on the start screen and HUD.
+  - **M** mutes.
+- **Ambience:**
+  - One looped bed per biome, crossfaded by `biomeWeightsAt` at the player.
+  - Birds at dawn and by day, crickets at night, frogs in marshes.
+- **Wind:** synthesized filtered noise. Gain and brightness rise with height above ground, altitude and speed.
+- **Positional emitters:** PannerNodes for the nearest few sources:
+  - waves at the nearest shoreline (found by sampling depth)
+  - river and dam water (synthesized)
+  - windmill creaks
+  - wind through windows and loose metal in towns
+  - power-line hum near poles (synthesized 60 Hz plus harmonics)
+  - lighthouse foghorn at night
+- **Footsteps:** a stride timer in walk mode. The surface (grass, gravel, sand, snow, wood, stone, asphalt) comes from, in order: road mask, town or bridge, biome material, water.
+- **Samples:**
+  - I'll try to download CC0 or public-domain files (birds, insects, frogs, footsteps, creaks, metal) into `public/audio/`. Each licence is checked on its source page first: Kenney packs, Wikimedia Commons, OpenGameArt CC0.
+  - Each file is listed in `AUDIO_CREDITS.md` with URL, author and licence.
+  - Anything I can't get falls back to a synthesized placeholder at runtime. `AUDIO_CREDITS.md` and `public/audio/manifest.json` will list which files to drop in.
+
+---
+
+## 3. Performance (target: 60 FPS at 1440p; report the busiest town)
+- **Terrain shader:** the climate biome math is replaced by 2 texture reads, plus 1 for the road mask. Cost stays about the current ~6 ms.
+- **Towns:** 1–2 draw calls per chunk, instanced props, shadows only within cascade range.
+- **Water:** river and lake meshes are small, and there is no extra reflection pass.
+- **Planning:** happens off the main thread. Chunk generation grows from about 65 ms to about 90 ms of worker time.
+- **`npm run perf`:** new **town** (street level in the largest town) and **river** phases. The final report gives p50/p99 frame time in the busiest town, with vsync and unthrottled.
+
+## 4. Verification
+After each stage: `npm run build` (no type errors), `npm test`, and `npm run shots -- <stage>`, with problems fixed.
+
+**New screenshot presets**, found by new debug helpers (`findTown`, `findLandmark`, `findBridge`, `findSwitchback`, `biomeWeightsAt`, `waterLevelAt`):
+- biome borders: desert/mesa, taiga/tundra, grassland/deciduous, marsh, rainforest, alpine treeline
+- a river from the air, and a lake
+- a town at street level and from the air, including a desert town and a forest town
+- a bridge
+- a road switchbacking up a hill
+- each landmark
+
+**New tests:**
+- biomes:
+  - weights sum to 1
+  - no hot/cold contact
+  - border transition 50–100 m
+- rivers:
+  - levels never rise downstream
+  - every river ends at ocean or a lake
+  - channel terrain sits below water level
+- regions:
+  - neighbouring plans agree on shared river nodes and on gates
+  - roads end at gates or towns
+  - maximum grade ≤ 12% except on bridges
+  - **chunk seams bit-identical for a chunk pair crossed by a road and a river**
+- towns:
+  - building counts match the size class
+  - no town in tundra or alpine
+  - footprints are flat
+
+**`npm run walktest`:**
+- all existing checks still pass
+- new: a building wall blocks walking
+- new: swimming in a lake or river
+
+**Final checks:** perf with vsync and unthrottled, including the town phase, and `vite preview` screenshots.
+
+## 5. Decisions I'm assuming
+- Region size is 8 km. Towns and landmarks stay at least 400 m inside region edges. Roads cross region borders only at gates.
+- Lakes form where rivers dead-end and behind dams. They are flat water at altitude, reflecting the sky but not the terrain (no mirror pass).
+- Buildings are closed shells you can't enter.
+- Existing presets, tests and the HUD are updated to the new biome names. Everything else from Stages 1–9 stays unchanged.

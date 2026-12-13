@@ -11,7 +11,8 @@
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning tests/run.ts",
     "shots": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/shots.ts",
     "perf": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/perf.ts",
-    "walktest": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/walktest.ts"
+    "walktest": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/walktest.ts",
+    "verify": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/verify.ts"
   },
   "dependencies": {
     "three": "^0.187.0"

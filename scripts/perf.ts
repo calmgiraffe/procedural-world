@@ -14,6 +14,9 @@
 import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld } from './browser.ts';
 import type { FrameSample } from '../src/core/debugTypes.ts';
 
+/** --gate: worst-1% frame time allowed per phase (vsync at 60 Hz is 16.7 ms). */
+const GATE_P99_MS = 18;
+
 function arg(name: string, fallback: string): string {
   const prefix = `--${name}=`;
   const hit = process.argv.find((a) => a.startsWith(prefix));
@@ -165,6 +168,24 @@ async function main(): Promise<void> {
     );
     console.log(`[perf] shader programs: ${programsBefore} before the flight, ${stats.programs} after`);
     console.log(`[perf] long tasks (>50 ms): ${longTasks.length}${longTasks.length ? `, max ${Math.max(...longTasks).toFixed(0)} ms` : ''}`);
+    if (process.argv.includes('--gate')) {
+      // Pass/fail limits for `npm run verify` (vsync run: frames should sit at 16.7 ms).
+      const problems: string[] = [];
+      const phases: [string, FrameSample[]][] = [['hover', hover], ['coast', coast], ['ground', ground], ['flight', flight]];
+      for (const [name, samples] of phases) {
+        const s = summarize(samples);
+        if (s.p99 > GATE_P99_MS) problems.push(`${name}: p99 ${s.p99.toFixed(1)} ms > ${GATE_P99_MS}`);
+        if (s.over25 > 0) problems.push(`${name}: ${s.over25} frames over 25 ms`);
+      }
+      if (longTasks.length > 0) problems.push(`${longTasks.length} long tasks`);
+      if (stats.programs !== programsBefore) problems.push(`shaders compiled during flight (${programsBefore} -> ${stats.programs})`);
+      if (problems.length) {
+        failed = true;
+        console.error(`[perf] GATE FAILED:\n  ${problems.join('\n  ')}`);
+      } else {
+        console.log('[perf] gate passed');
+      }
+    }
     if (log.errors.length) {
       failed = true;
       console.error(`[perf] console errors:\n  ${log.errors.slice(0, 20).join('\n  ')}`);
