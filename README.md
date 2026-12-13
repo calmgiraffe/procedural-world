@@ -1,0 +1,252 @@
+# Procedural World
+
+An infinite, seeded 3D landscape that runs in the browser. It has continents, eroded mountain ranges, beaches, forests, deserts, tundra and snowy peaks, plus animated water, a day/night sky, vegetation and grass. You can fly over it or walk on it.
+
+It is written in TypeScript. Three.js only draws. All noise, terrain, erosion, biome, vegetation and physics code is written from scratch in this repository, and there are no other runtime dependencies.
+
+![Overview](screenshots/stage7/overview.png)
+
+## Running it
+
+```sh
+npm install
+npm run dev          # http://localhost:5173
+```
+
+```sh
+npm run build        # type-checks, then writes a static site to dist/
+npm run preview      # serves dist/ locally
+```
+
+`dist/` uses relative URLs, workers included, so you can copy it to any static host or folder.
+
+Requirements:
+- Node 20 or newer (developed on Node 22).
+- A browser with WebGL 2. It was developed and measured in Chrome on an M-series MacBook.
+
+## Controls
+
+Click the page to capture the mouse. Press Esc to release it.
+
+| Key | Fly mode | Walk mode |
+|---|---|---|
+| Mouse | look | look |
+| W A S D | move along the view direction | walk |
+| Space | up | jump; swim up in deep water |
+| Shift | down | walk slowly; dive in deep water |
+| Ctrl (hold) | sprint, 6× speed | run |
+| Mouse wheel | change flying speed | |
+| **G** | switch to walking (from high up you land straight on the ground) | switch to flying |
+| **R** | new random seed (the URL is updated) | |
+| **T** (hold) | fast-forward time | |
+| **F** | wireframe; terrain is coloured by level of detail | |
+| **H** | hide/show the HUD | |
+
+The HUD shows:
+- FPS and frame time
+- seed
+- position
+- the biome under you
+- time of day
+- mode (fly, walk or swim) and speed
+- chunk loading and draw statistics
+
+Keyboard caveats:
+- On Windows and Linux, Ctrl+W closes the tab. Press W first, then hold Ctrl.
+- On macOS, Ctrl+Space switches input source if more than one keyboard input source is enabled.
+
+### URL parameters
+
+| Parameter | Meaning |
+|---|---|
+| `?seed=12345` | world seed. Text works too (`?seed=hello`). If missing, a random seed is chosen and written to the URL. |
+| `time=18.5` | start time of day in hours |
+| `pos=x,z` or `pos=x,y,z` | start position in meters |
+| `shadows=0`, `reflections=0`, `vegetation=0`, `hdr=0`, `msaa=N`, `erosion=0` | turn individual features off, for comparisons |
+| `dpr=1` | override the device pixel ratio |
+| `debug=1` | exposes `window.__world` (used by the test scripts) and skips the start screen |
+
+## How the world is made
+
+Generation is a pure function of the seed and world coordinates. Any chunk can be built on its own, in any order, and comes out bit-identical whichever worker builds it, so neighbouring chunks always agree.
+
+### 1. Noise (`src/noise`)
+
+- **Simplex noise:** seeded 2D simplex noise with analytic derivatives. It uses only `+ − × floor` and constant gradients, so results are identical across JavaScript engines.
+- **Layered noise:** on top of that are:
+  - fBm
+  - ridged multifractal noise, used for mountain crests
+  - derivative-damped fBm, where steep slopes suppress finer octaves so flanks stay smooth and detail gathers on flats and ridges
+- **Domain warping:** done by the terrain itself (step 2).
+- **Tileable noise:** periodic Perlin and cellular noise, used for the seamless detail textures.
+
+### 2. Terrain shape (`src/terrain/heightfield.ts`)
+
+The height at a world point is built in layers:
+- **Continents:** very low-frequency fBm decides land and sea, giving an ocean floor down to about −175 m and a continental shelf.
+- **Two-level domain warp:** a 360 m warp bends whole ranges and coastlines, and a finer 32 m warp bends valleys.
+- **Mountain belts:** a mask chooses where ranges run. Inside it, ridged noise builds foothills and crests up to about 1.5 km, with a separate field for peaks and saddles.
+- **Hills and detail:** derivative-damped hills, plus small-scale detail.
+- **Coast flattening:** heights near sea level are compressed so gentle coasts form beaches, while steep coasts stay cliffs.
+
+The low-frequency fields (continents, warp, mountain mask, climate) are evaluated on a 16 m grid and interpolated, which saves most of the noise cost. All fields are pure functions of world position.
+
+### 3. Erosion (`src/terrain/erosion.ts`)
+
+Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass (material slumping off steep slopes). Both are seamless by construction:
+
+- **Hydraulic erosion:**
+  - Droplets are spawned from a hash of *world* cell coordinates, so overlapping chunks spawn the same droplets.
+  - They run in batches. Within a batch every droplet reads the same frozen heightfield and writes to a separate change buffer, so order doesn't matter.
+  - Each droplet carries sediment, erodes on descents and deposits in flats and pools.
+- **Thermal erosion:** a double-buffered Jacobi update, where each iteration reads only immediate neighbours.
+- **Margin:** each output cell therefore depends only on terrain within a fixed radius. A chunk erodes its 128×128 cells plus a 65-cell margin, and its interior comes out bit-identical to what its neighbours compute.
+- **Flow mask:** droplet traffic is kept as a mask. The terrain shader uses it for gullies and stream beds.
+
+### 4. Chunks and workers (`chunkGen.ts`, `workerPool.ts`, `chunkManager.ts`)
+
+- **Chunk size:** chunks are 256 m squares, 128 cells at 2 m, giving 129×129 height samples. Border samples are shared with neighbours.
+- **Workers:** a pool of module workers builds them, using the core count minus two, at most eight. Each chunk takes about 65 ms on one core.
+- **What a worker returns:**
+  - heights
+  - normals with flow and erosion
+  - climate (temperature, moisture, forest clumping, colour variation)
+  - placed vegetation
+
+  All of it is sent as typed arrays in the transfer list, so nothing is copied.
+- **No vertex buffers are sent.** On the GPU a chunk is three small textures plus vegetation instances.
+- **Loading:**
+  - The manager keeps every chunk within 2.5 km loaded.
+  - It asks for missing chunks nearest-first, favouring what is in front of the camera.
+  - It uploads finished chunks under a 2 ms per-frame budget.
+  - It drops chunks that fall out of range, with hysteresis.
+  - Every shader is compiled at start-up, so crossing into a new chunk never stalls on a compile.
+- **Floating origin:** render space is re-centred once the camera drifts 4 km, so float32 precision holds anywhere in the infinite world.
+- **Tests:** `npm test` checks that shared borders and corners are bit-identical, that generation is deterministic, and that the erosion margin is sufficient.
+
+### 5. Biomes (`src/biomes/biomes.ts`)
+
+- **Climate:** each point has a sea-level temperature, which drops with altitude, and a moisture value, which is higher near coasts.
+- **Weights:** smooth, normalised weights come from temperature, moisture, height and slope, for ocean, beach, grassland, forest, desert, tundra and snowy peaks. Biome borders therefore blend.
+- **One table, two uses:**
+  - The CPU uses it for the HUD readout, vegetation placement and biome search.
+  - It is also emitted as GLSL, so the terrain shader, the grass and the HUD always agree.
+
+### 6. Level of detail (`lodGrids.ts`, `displace.glsl`)
+
+- **Shared grids:** every chunk draws one of four shared grid meshes, at 2, 4, 8 or 16 m spacing, each with skirts. The vertex shader displaces it from the chunk's height texture.
+- **Switching:**
+  - The level follows distance, with hysteresis.
+  - Changes morph over 0.3 s instead of popping.
+  - Edge vertices snap to the coarser neighbour's grid, so there are no cracks.
+- **Lighting:** it uses full-resolution per-pixel normals, so shading never changes with LOD; only silhouettes do.
+
+### 7. Terrain shading (`terrain.frag.glsl`)
+
+- **Materials:**
+  - grass, dirt, sand and snow are chosen by biome weights, slope, height and the flow mask
+  - transitions are height-blended, so grass tufts poke through sand and snow settles in rock cracks
+  - steep ground and cliffs get triplanar rock at two scales
+- **Detail textures:** generated procedurally in a worker at start-up into a mipmapped texture array.
+- **Surface touches:**
+  - wet sand at the waterline
+  - a snow line broken up by noise
+  - darker ground under forest canopy
+  - past the trees' draw distance, woodland takes on the colour and self-shadowing of a canopy
+- **Underwater ground:** the sea floor seen through the water is attenuated and tinted by depth along the refracted view ray.
+
+### 8. Sky, light and fog (`src/sky`)
+
+- **Atmosphere:** single-scattering Rayleigh and Mie scattering is rendered every frame into a sky-view lookup table, after Hillaire.
+- **Sky dome:** reads that table and adds the sun disc, the moon and stars that fade in at night.
+- **Light colour:** a CPU copy of the atmosphere model provides the sun's colour after transmittance and the ambient light from the sky.
+- **Shadows:**
+  - the sun casts shadows through two cascades fitted to the view, about 900 m
+  - after sunset the moon takes over as the light, with a hand-over in the dark gap
+- **Fog:** height fog takes its colour from the same sky table in the view direction, so distant terrain fades into the sky at the horizon.
+- **Rendering:** the scene is drawn into a half-float 4× MSAA target and tone-mapped (ACES). Exposure rises at night.
+
+### 9. Water (`src/water`)
+
+- **Surface:** one camera-following plane at sea level.
+- **Water depth:** a depth atlas built from the chunks gives the depth at every point. Depth drives shallow-water colour, calmer shallows and shoreline foam (an edge line plus surge bands).
+- **Reflection:** a half-resolution planar reflection from a mirrored camera, with an oblique clip plane. It is skipped when no water is in view, and its fog follows the real light path.
+- **Look:** Fresnel blending, and sun glints from a GGX highlight.
+- **Underwater:** absorption and in-scattered murk, and Snell's window when you look up at the surface.
+
+### 10. Vegetation (`src/vegetation`)
+
+**Placement** runs in the workers (`placement.ts`):
+- Candidates sit on world-aligned jittered grids: trees at 6.4 m, undergrowth at 8 m, rocks at 16 m.
+- Each candidate is decided by the one chunk that contains its cell, from a hash of seed, layer and cell. Placement is deterministic and chunks never disagree.
+- The odds follow the shared biome weights plus slope, height and stream beds:
+
+  | Species | Where |
+  |---|---|
+  | conifers | cold areas and the tree line |
+  | broadleaf trees | warm forests |
+  | palms | warm beaches |
+  | cacti | deserts |
+  | bushes | most land; tinted from lush to dry scrub |
+  | rocks | slopes, deserts, tundra |
+
+**Models** (`models.ts`):
+- Each species is a procedural low-poly model with vertex colours, in three levels of detail: full, simplified, and distant (trees only).
+- Leaves get wrapped lighting, a little light shining through, and wind sway.
+
+**Drawing** (`vegetation.ts`):
+- Each instance is drawn by exactly one level, chosen per instance on the GPU from its distance to the camera.
+- The simplified and distant models are pulled from a small float texture by `gl_VertexID`, so all of a chunk's plants are one draw call whatever the species.
+- Full-detail models are drawn per species from a camera-centred instance buffer, refilled as you move.
+- Trees fade out at 1.5 km. Beyond that the terrain's canopy tint carries the woodland.
+
+**Grass** (`grass.ts`):
+- Two rings of blades follow the camera out to about 60 m.
+- They are drawn with no per-blade data: each blade's place, height, lean and facing come from a hash of its world cell.
+- Height, slope and climate are read from a small window of terrain data around you. Density and colour follow the same biome colours as the ground.
+- Grass is drawn only in the main view, not in the water reflection.
+
+### 11. Walking (`src/player/walkController.ts`)
+
+- **Physics:** fixed 120 Hz steps against the exact triangles the terrain draws. Gravity is 22 m/s² and a jump rises about 1.1 m.
+- **Speeds:** 4.5 m/s walking, 9.5 m/s running.
+- **Slopes:** ground steeper than 45° can't be climbed, and you slide off it.
+- **Water:** you wade more slowly in shallow water and float at the surface in deep water, where Shift dives.
+- **Obstacles:** tree trunks, cacti and large boulders block you.
+
+## Project layout
+
+```
+src/
+  config.ts      world constants (chunk size, radii, LOD distances)
+  app.ts         wires everything together, frame loop, debug API
+  core/          renderer, input, URL parameters, seeded hashing and random numbers
+  noise/         simplex, fBm / ridged / damped fBm, tileable noise
+  terrain/       heightfield, erosion, chunk generation, workers, chunk manager, LOD, terrain shaders
+  biomes/        climate thresholds and biome weights (TypeScript and GLSL), biome search
+  vegetation/    placement, models, instanced drawing, grass
+  water/         water surface, depth atlas, planar reflection
+  sky/           atmosphere model, time of day, sun and moon, sky dome
+  render/        HDR target and tone-mapping pass
+  player/        fly and walk controllers
+  ui/            HUD, start screen
+scripts/         Playwright screenshot, performance and walking scripts
+tests/           Node tests (no test framework)
+```
+
+## Scripts and checks
+
+| Command | What it does |
+|---|---|
+| `npm test` | Seam, determinism and erosion tests for chunks; vegetation placement and model checks |
+| `npm run shots -- <name>` | Saves screenshots from fixed camera presets to `screenshots/<name>/`, using headless Chrome. Fails on console or shader errors. `--only=a,b` picks presets; `--preview` tests the built `dist/`. |
+| `npm run perf` | Benchmark at 2560×1440: hovering, coast, eye level in a meadow, and a fast 6 km flight. Reports frame-time percentiles, slow frames and long tasks. `--unthrottled` removes vsync to show real frame cost. |
+| `npm run walktest` | Checks in the running app: ground contact, eye height, walk and run speed, a fitted jump arc, slope sliding, trunk collision, floating and diving, and the G toggle |
+
+## Performance
+
+Measured on an Apple M4 MacBook at 2560×1440, in headless Chrome using Metal:
+
+- **With vsync:** a steady 60 FPS in all four benchmark phases (hover, coast, eye level in a meadow with grass and trees, and a 300 m/s flight across chunks). No frame exceeded 20 ms, and there were no long tasks.
+- **Unthrottled frame times** (median): about 9–12 ms. Vegetation adds about 1–2 ms, and the grass and full-detail trees around you at eye level about 2 ms more.
+- **Main-thread work:** about 1–5 ms per frame.

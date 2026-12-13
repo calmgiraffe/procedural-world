@@ -1,0 +1,45 @@
+/**
+ * Data a generation worker hands back for one chunk. Every array is posted
+ * in the transfer list, so ownership moves to the main thread with no copy.
+ */
+import type { VegetationData } from '../vegetation/placement.ts';
+
+export interface ChunkData {
+  cx: number;
+  cz: number;
+  seed: number;
+  /** CHUNK_SAMPLES^2 heights in meters, row-major (x fastest). */
+  heights: Float32Array;
+  /**
+   * CHUNK_SAMPLES^2 x RGBA8:
+   *  R,G = normal x,z (0..255 -> -1..1; y is reconstructed),
+   *  B = droplet flow (log scale), A = erosion delta (128 = none, ±4 m range).
+   */
+  normals: Uint8Array;
+  /**
+   * CHUNK_SAMPLES^2 x RGBA8:
+   *  R = sea-level temperature (TEMP_MIN..TEMP_MAX), G = moisture,
+   *  B = forest clumping, A = macro colour variation.
+   */
+  climate: Uint8Array;
+  minHeight: number;
+  maxHeight: number;
+  /** Placed plants and rocks (see vegetation/placement.ts). */
+  vegetation: VegetationData;
+  /** Generation time in the worker, ms. */
+  genMs: number;
+}
+
+export function chunkTransferables(d: ChunkData): ArrayBuffer[] {
+  return [d.heights.buffer, d.normals.buffer, d.climate.buffer, d.vegetation.instances.buffer] as ArrayBuffer[];
+}
+
+/** Packs signed normal components / erosion deltas into bytes. */
+export function packSigned(v: number): number {
+  const b = Math.round((v * 0.5 + 0.5) * 255);
+  return b < 0 ? 0 : b > 255 ? 255 : b;
+}
+
+export function unpackSigned(b: number): number {
+  return (b / 255) * 2 - 1;
+}

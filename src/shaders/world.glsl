@@ -1,0 +1,80 @@
+// Shared by every world material (sky, terrain, water, vegetation): sky
+// radiance from the atmosphere LUT, aerial-perspective fog that fades into
+// that same sky, water optics, and the light terms. Requires atmosphere.glsl.
+
+uniform sampler2D uSkyLut;
+uniform vec3 uSunDir;
+uniform vec3 uSunTransmittance;
+uniform float uSunIntensity;
+uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uSkyAmbient;
+uniform vec3 uGroundAmbient;
+uniform float uFogDensity;
+uniform float uFogFalloff;
+uniform vec2 uEdgeFade;
+uniform float uNight;
+uniform float uTime;
+uniform float uUnderwater;
+uniform float uReflectionPass;
+
+// Water: absorption per meter (red goes first), and the colour the water
+// body scatters back. Sea level is y = 0.
+const vec3 WATER_ABSORB = vec3(0.30, 0.070, 0.048);
+const float WATER_MURK_DISTANCE = 0.05;
+
+vec3 skyRadiance(vec3 dir) {
+  return texture2D(uSkyLut, skyLutUv(dir, uSunDir)).rgb * uSunIntensity;
+}
+
+vec3 fogColorFor(vec3 dir) {
+  vec3 d = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
+  return skyRadiance(d) + uNight * vec3(0.0025, 0.004, 0.009);
+}
+
+// Light scattered toward the viewer by a deep column of water.
+vec3 waterScatter() {
+  vec3 light = uSkyAmbient + uLightColor * max(uLightDir.y, 0.0);
+  return vec3(0.0065, 0.030, 0.040) * light;
+}
+
+// What the world looks like from inside the water: everything fades to this.
+vec3 underwaterMurk() {
+  return waterScatter() * 1.4;
+}
+
+// Height-attenuated exponential fog, plus a fade to sky before the load radius.
+float fogAmount(vec3 worldPos, float dist) {
+  float camY = cameraPosition.y;
+  float k = uFogFalloff;
+  float opticalDepth;
+  if (uReflectionPass > 0.5) {
+    // The mirrored camera sits at -h; the real light path runs from +h down
+    // to the water and back up to the point, so integrate those two legs.
+    float h = max(-camY, 0.0);
+    float y = max(worldPos.y, 0.0);
+    float s = dist / max(h + y, 1e-3);
+    opticalDepth = uFogDensity * s / k * ((1.0 - exp(-k * h)) + (1.0 - exp(-k * y)));
+  } else {
+    float dy = worldPos.y - camY;
+    float base = uFogDensity * exp(-k * max(camY, 0.0));
+    float line = abs(dy) > 0.01 ? (1.0 - exp(-k * dy)) / (k * dy) : 1.0;
+    opticalDepth = base * line * dist;
+  }
+  float f = 1.0 - exp(-opticalDepth);
+  float edge = smoothstep(uEdgeFade.x, uEdgeFade.y, length(worldPos.xz - cameraPosition.xz));
+  return max(f, edge);
+}
+
+vec3 applyFog(vec3 color, vec3 worldPos, float dist) {
+  if (uUnderwater > 0.5) {
+    // Under water: thick blue-green murk instead of the atmosphere.
+    return mix(color, underwaterMurk(), 1.0 - exp(-dist * WATER_MURK_DISTANCE));
+  }
+  vec3 dir = (worldPos - cameraPosition) / max(dist, 1e-3);
+  return mix(color, fogColorFor(dir), fogAmount(worldPos, dist));
+}
+
+vec3 hemiAmbient(vec3 N) {
+  return mix(uGroundAmbient, uSkyAmbient, N.y * 0.5 + 0.5);
+}

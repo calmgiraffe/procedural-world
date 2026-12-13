@@ -1,0 +1,26 @@
+{
+  "name": "procedural-world",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && vite build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning tests/run.ts",
+    "shots": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/shots.ts",
+    "perf": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/perf.ts",
+    "walktest": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/walktest.ts"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/three": "^0.187.0",
+    "playwright": "^1.66.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.2"
+  }
+}

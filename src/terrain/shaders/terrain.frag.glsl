@@ -1,0 +1,244 @@
+// Terrain surface: biome-driven material mix with slope/height blending,
+// triplanar rock, detail normals and distance fading.
+// Prepended by TerrainMaterials: three's common/shadow chunks, the
+// atmosphere + world lighting helpers, and biomeWeights() (biome table).
+
+uniform sampler2D uNormal;
+uniform sampler2D uClimate;
+uniform highp sampler2DArray uDetail;
+uniform vec4 uLod;
+uniform float uWireTint;
+
+varying vec2 vUv;
+varying vec3 vWorldPos;
+
+const float L_ROCK = 0.0;
+const float L_GRASS = 1.0;
+const float L_DIRT = 2.0;
+const float L_SAND = 3.0;
+const float L_SNOW = 4.0;
+
+vec3 detailNormal(vec4 t) {
+  vec2 n = t.rg * 2.0 - 1.0;
+  return vec3(n, sqrt(max(0.0, 1.0 - dot(n, n))));
+}
+
+void writeColor(vec3 c) {
+  gl_FragColor = vec4(c, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+
+// Height-based blend of four weighted materials: the "taller" detail wins at
+// transitions, which gives grass tufts in sand, snow in rock cracks, etc.
+vec4 heightBlend(vec4 w, vec4 hgt) {
+  vec4 v = w + hgt * 0.6 * step(0.001, w);
+  float m = max(max(v.x, v.y), max(v.z, v.w)) - 0.25;
+  vec4 b = max(v - m, 0.0) * step(0.001, w);
+  return b / max(dot(b, vec4(1.0)), 1e-4);
+}
+
+void main() {
+  float dist = length(vWorldPos - cameraPosition);
+
+  // Seabed seen from above through the water surface: light is absorbed on
+  // its way down and again along the (refracted) view ray back up, while the
+  // water body scatters its own colour in. The water surface itself only adds
+  // the reflection on top. Deep enough, nothing of the seabed survives.
+  // Atmospheric fog applies only to the part of the ray above the water.
+  vec3 fogPos = vWorldPos;
+  float fogDist = dist;
+  vec3 waterT = vec3(1.0);
+  vec3 waterIn = vec3(0.0);
+  float wd = -vWorldPos.y;
+  if (wd > 0.0 && uUnderwater < 0.5 && cameraPosition.y > 0.0) {
+    float drop = cameraPosition.y - vWorldPos.y;
+    float sinV = clamp(drop / max(dist, 1e-3), 0.0, 1.0);
+    float cosT = sqrt(1.0 - (1.0 - sinV * sinV) / 1.7689);
+    vec3 up = exp(-WATER_ABSORB * (wd / cosT));
+    waterT = up * exp(-WATER_ABSORB * wd);
+    waterIn = waterScatter() * (1.0 - up);
+    float toSurface = cameraPosition.y / drop;
+    fogPos = mix(cameraPosition, vWorldPos, toSurface);
+    fogDist = dist * toSurface;
+    if (max(waterT.r, max(waterT.g, waterT.b)) < 0.004) {
+      writeColor(applyFog(waterIn, fogPos, fogDist));
+      return;
+    }
+  }
+
+  vec4 nt = texture2D(uNormal, vUv);
+  vec2 nxz = nt.rg * 2.0 - 1.0;
+  vec3 N = normalize(vec3(nxz.x, sqrt(max(0.0, 1.0 - dot(nxz, nxz))), nxz.y));
+  float flow = nt.b;
+  float erosion = nt.a * 2.0 - 1.0;
+  vec4 cl = texture2D(uClimate, vUv);
+  float t0 = mix(TEMP_MIN, TEMP_MAX, cl.r);
+  float moist = cl.g;
+  float forestC = cl.b;
+  float variation = cl.a;
+  float h = vWorldPos.y;
+  float slope = 1.0 - N.y;
+
+  // Render space is world space shifted by a multiple of 1024 m (floating
+  // origin), and every texture tiles at a size dividing 1024 m, so render-space
+  // coordinates sample them seamlessly.
+  vec3 wp = vWorldPos;
+  float near = 1.0 - smoothstep(150.0, 700.0, dist);
+
+  vec4 wA; // ocean, beach, grassland, forest
+  vec4 wB; // desert, tundra, snow, -
+  biomeWeights(t0, moist, forestC, h, slope, wA, wB);
+
+  // Large-scale breakup noise (smooth drift layer at 256 m).
+  float macro = texture(uDetail, vec3(wp.xz / 256.0, L_SNOW)).a;
+  float macro2 = texture(uDetail, vec3(wp.xz / 1024.0 + 0.37, L_GRASS)).b;
+
+  // --- ground materials (top projection) ---
+  // The 8-16 m detail only matters up close: past ~900 m (and in the
+  // half-resolution water reflection) the filtered textures are flat anyway,
+  // so the lookups are skipped and neutral values used instead.
+  float detailW = (1.0 - smoothstep(550.0, 900.0, dist)) * (1.0 - uReflectionPass);
+  const vec4 FLAT = vec4(0.5);
+  vec4 tGrass = FLAT;
+  vec4 tDirt = FLAT;
+  vec4 tSand = FLAT;
+  vec4 tSnow = FLAT;
+  if (detailW > 0.0) {
+    vec2 uv8 = wp.xz / 8.0;
+    tGrass = mix(FLAT, texture(uDetail, vec3(uv8, L_GRASS)), detailW);
+    tDirt = mix(FLAT, texture(uDetail, vec3(uv8, L_DIRT)), detailW);
+    tSand = mix(FLAT, texture(uDetail, vec3(uv8, L_SAND)), detailW);
+    tSnow = mix(FLAT, texture(uDetail, vec3(wp.xz / 16.0, L_SNOW)), detailW);
+  }
+
+  float grassW = wA.z + wA.w * 0.75 + wB.y * 0.7 + wB.x * 0.12;
+  float dirtW = wA.w * (0.08 + 0.35 * smoothstep(0.55, 0.85, forestC + (macro - 0.5) * 0.3))
+              + wB.y * 0.3 + smoothstep(0.35, 0.8, flow) * 0.7 + smoothstep(0.1, 0.5, erosion) * 0.9;
+  float sandW = wA.x + wA.y + wB.x * 0.88;
+  float snowW = wB.z * (1.0 - smoothstep(0.45, 0.62, slope));
+  // Snow line breakup.
+  snowW *= smoothstep(0.2, 0.5, snowW + (macro - 0.5) * 0.6);
+  vec4 gw = heightBlend(vec4(grassW, dirtW, sandW, snowW), vec4(tGrass.a, tDirt.a, tSand.a, tSnow.a));
+
+  // Biome colours.
+  vec3 grassLush = vec3(0.105, 0.20, 0.035);
+  vec3 grassForest = vec3(0.075, 0.15, 0.03);
+  vec3 grassTundra = vec3(0.22, 0.21, 0.11);
+  vec3 grassDry = vec3(0.36, 0.30, 0.13);
+  float landSum = max(wA.z + wA.w + wB.y + wB.x, 1e-3);
+  vec3 grassCol = (grassLush * wA.z + grassForest * wA.w + grassTundra * wB.y + grassDry * wB.x) / landSum;
+  grassCol = mix(grassCol, grassDry, (1.0 - smoothstep(0.3, 0.55, moist)) * 0.6);
+  grassCol *= 0.8 + 0.4 * variation;
+  grassCol = mix(grassCol, grassCol * vec3(1.15, 1.05, 0.7), macro2 * 0.6);
+
+  vec3 dirtCol = vec3(0.20, 0.14, 0.085) * mix(1.0, 0.6, smoothstep(0.4, 0.9, flow));
+  float sandSum = max(wA.x + wA.y + wB.x, 1e-3);
+  vec3 sandCol = (vec3(0.30, 0.27, 0.20) * wA.x + vec3(0.45, 0.37, 0.24) * wA.y + vec3(0.66, 0.46, 0.27) * wB.x) / sandSum;
+  // Wet sand right at the waterline.
+  float wet = 1.0 - smoothstep(0.2, 1.4, h);
+  sandCol *= mix(1.0, 0.62, wet * wA.y);
+  vec3 snowCol = vec3(0.86, 0.89, 0.94);
+
+  vec3 groundAlb = grassCol * gw.x * mix(1.0, tGrass.b * 2.0, near)
+                 + dirtCol * gw.y * mix(1.0, tDirt.b * 2.0, near)
+                 + sandCol * gw.z * mix(1.0, tSand.b * 2.0, near)
+                 + snowCol * gw.w * mix(1.0, tSnow.b * 2.0, near);
+  float groundH = dot(gw, vec4(tGrass.a, tDirt.a, tSand.a, tSnow.a));
+  vec3 gdn = detailNormal(tGrass) * gw.x + detailNormal(tDirt) * gw.y + detailNormal(tSand) * gw.z + detailNormal(tSnow) * gw.w;
+  vec3 groundN = normalize(vec3(N.x + gdn.x * near, N.y, N.z + gdn.y * near));
+
+  // --- rock (triplanar) ---
+  float rockSlope = mix(0.34, 0.24, wB.x) + (macro - 0.5) * 0.14;
+  float rockW = smoothstep(rockSlope - 0.07, rockSlope + 0.07, slope);
+  rockW = max(rockW, smoothstep(-0.25, -0.7, erosion) * 0.6);
+  rockW *= 1.0 - wA.x * 0.8;
+
+  vec3 albedo = groundAlb;
+  vec3 Nf = groundN;
+  float cavity = groundH;
+  if (rockW > 0.002) {
+    vec3 bw = pow(abs(N), vec3(4.0));
+    bw /= bw.x + bw.y + bw.z;
+    vec4 rx = FLAT;
+    vec4 ry = FLAT;
+    vec4 rz = FLAT;
+    if (detailW > 0.0) {
+      vec3 p = wp / 16.0;
+      rx = mix(FLAT, texture(uDetail, vec3(p.zy, L_ROCK)), detailW);
+      ry = mix(FLAT, texture(uDetail, vec3(p.xz, L_ROCK)), detailW);
+      rz = mix(FLAT, texture(uDetail, vec3(p.xy, L_ROCK)), detailW);
+    }
+    // Second, larger scale breaks up tiling.
+    vec3 q = wp / 64.0 + 0.5;
+    float big = texture(uDetail, vec3(q.zy, L_ROCK)).b * bw.x + texture(uDetail, vec3(q.xz, L_ROCK)).b * bw.y + texture(uDetail, vec3(q.xy, L_ROCK)).b * bw.z;
+    vec3 tx = detailNormal(rx);
+    vec3 ty = detailNormal(ry);
+    vec3 tz = detailNormal(rz);
+    float k = near * 1.0;
+    tx = vec3(tx.xy * k + N.zy, N.x);
+    ty = vec3(ty.xy * k + N.xz, N.y);
+    tz = vec3(tz.xy * k + N.xy, N.z);
+    vec3 rockN = normalize(tx.zyx * bw.x + ty.xzy * bw.y + tz.xyz * bw.z);
+    float rockAlbMod = rx.b * bw.x + ry.b * bw.y + rz.b * bw.z;
+    float rockH = rx.a * bw.x + ry.a * bw.y + rz.a * bw.z;
+
+    vec3 rockCol = vec3(0.24, 0.225, 0.21);
+    rockCol = mix(rockCol, vec3(0.42, 0.26, 0.16), wB.x);
+    rockCol = mix(rockCol, vec3(0.20, 0.205, 0.215), wB.z + wB.y * 0.5);
+    rockCol *= (0.75 + 0.5 * macro) * (0.8 + 0.4 * big * 2.0 - 0.4);
+    vec3 rockAlb = rockCol * mix(1.0, rockAlbMod * 2.0, near);
+
+    // Height blend rock against the ground mix.
+    float rv = rockW + rockH * 0.5;
+    float gv = (1.0 - rockW) + groundH * 0.5;
+    float m = max(rv, gv) - 0.2;
+    float br = max(rv - m, 0.0);
+    float bg = max(gv - m, 0.0);
+    float tr = br / max(br + bg, 1e-4);
+    // Snow settles on rock ledges that aren't too steep.
+    float snowOnRock = wB.z * (1.0 - smoothstep(0.5, 0.75, slope)) * smoothstep(0.35, 0.7, rockH + rockN.y * 0.4);
+    rockAlb = mix(rockAlb, snowCol, snowOnRock);
+    albedo = mix(groundAlb, rockAlb, tr);
+    Nf = normalize(mix(groundN, rockN, tr));
+    cavity = mix(groundH, rockH, tr);
+  }
+
+  // --- woodland ---
+  // Mirrors the tree placement odds (vegetation/placement.ts). Under trees
+  // the floor is shaded; past the trees' draw distance the canopy itself
+  // takes over, with its colour and self-shadowing.
+  float clearing = 0.45 + 0.55 * smoothstep(0.2, 0.65, variation);
+  float treeOdds = (wA.w * 0.85 * clearing + wA.z * 0.03 + wB.y * 0.09 + wB.z * 0.012)
+                 * (1.0 - smoothstep(0.2, 0.34, slope)) * (1.0 - smoothstep(0.45, 0.8, flow)) * step(1.8, h);
+  float canopy = clamp(treeOdds * 1.1, 0.0, 1.0);
+  float canopyFar = canopy * smoothstep(TREE_FADE_START, TREE_FADE_END, dist);
+  float cold = max(1.0 - smoothstep(6.0, 14.0, temperatureAt(t0, h)), step(0.5, wB.y + wB.z));
+  vec3 canopyCol = mix(vec3(0.05, 0.105, 0.03), vec3(0.03, 0.065, 0.03), cold);
+  albedo = mix(albedo * mix(1.0, 0.82, canopy), canopyCol, canopyFar);
+  Nf = normalize(mix(Nf, N, canopyFar));
+
+  // --- lighting ---
+  float shadow = 1.0;
+  #if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0
+    shadow = getSunShadow(sunShadowMap[0], sunLightShadows[0], 0);
+  #endif
+  float ao = mix(0.72, 1.0, cavity) * mix(1.0, 0.8, smoothstep(0.5, 1.0, flow)) * mix(1.0, 0.7, canopyFar);
+  // Detail normals can't light a surface whose macro normal faces away.
+  float ndl = max(dot(Nf, uLightDir), 0.0) * smoothstep(-0.02, 0.12, dot(N, uLightDir));
+  vec3 color = albedo * (uLightColor * ndl * shadow + hemiAmbient(Nf) * ao);
+  float snowAmt = gw.w * (1.0 - rockW);
+  if (snowAmt > 0.01) {
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 H = normalize(V + uLightDir);
+    color += uLightColor * snowAmt * 0.2 * pow(max(dot(Nf, H), 0.0), 48.0) * ndl * shadow;
+  }
+  color = color * waterT + waterIn;
+  color = applyFog(color, fogPos, fogDist);
+
+  if (uWireTint > 0.5) {
+    vec3 lodCol = uLod.w < 0.5 ? vec3(0.9, 0.25, 0.2) : uLod.w < 1.5 ? vec3(0.95, 0.75, 0.2) : uLod.w < 2.5 ? vec3(0.25, 0.8, 0.3) : vec3(0.25, 0.5, 0.95);
+    color = lodCol;
+  }
+  writeColor(color);
+}

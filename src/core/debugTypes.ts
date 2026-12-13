@@ -1,0 +1,87 @@
+/**
+ * Types for the `window.__world` debug API used by the Playwright scripts.
+ * Shared by the app and by scripts/ (type-only).
+ */
+
+export type PlayerMode = 'fly' | 'walk';
+
+export interface CameraPose {
+  x: number;
+  z: number;
+  /** Absolute eye height; if omitted, `aboveGround` is used. */
+  y?: number;
+  /** Eye height above the terrain at (x, z). Default 2. */
+  aboveGround?: number;
+  /** Degrees; 0 looks towards -Z, 90 towards -X. */
+  yaw: number;
+  /** Degrees; negative looks down. */
+  pitch: number;
+}
+
+export interface DebugStats {
+  seed: number;
+  renderer: string;
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  chunksLoaded: number;
+  chunksPending: number;
+  chunksInFlight: number;
+  uploadsQueued: number;
+  position: [number, number, number];
+  velocity: [number, number, number];
+  grounded: boolean;
+  /** Walking mode in deep water. */
+  swimming: boolean;
+  mode: PlayerMode;
+  biome: string;
+  timeOfDay: number;
+  avgChunkMs: number;
+  /** Shader programs compiled so far (growth after start-up means a hitch). */
+  programs: number;
+}
+
+export interface FrameSample {
+  /** Wall-clock time between this frame and the previous one, ms. */
+  dt: number;
+  /** Main-thread time spent inside the frame callback, ms. */
+  cpu: number;
+}
+
+export interface BiomeLocation {
+  x: number;
+  z: number;
+  height: number;
+}
+
+export interface WorldDebugApi {
+  /** True once the first frame has rendered. */
+  ready(): boolean;
+  /** True when no chunk work, upload or LOD morph is pending around the camera. */
+  settled(): boolean;
+  setCamera(pose: CameraPose): void;
+  setTime(hours: number, speed?: number): void;
+  setMode(mode: PlayerMode): void;
+  setWireframe(on: boolean): void;
+  /** Turns the planar water reflection on or off (sky-only reflection when off). */
+  setReflections(on: boolean): void;
+  setSeed(seed: number): void;
+  /** Simulates a held key (by `KeyboardEvent.code`). */
+  setKey(code: string, down: boolean): void;
+  findBiome(name: string): BiomeLocation | null;
+  groundHeight(x: number, z: number): number | null;
+  /** Solid obstacles walking collides with (trunks, boulders) near a position. */
+  obstacles(x: number, z: number, range: number): { x: number; z: number; r: number }[];
+  /** Where the player starts in this world (x/z). */
+  spawnPoint(): { x: number; z: number };
+  stats(): DebugStats;
+  /** Recent frame samples; `clear` empties the buffer afterwards. */
+  frameSamples(clear?: boolean): FrameSample[];
+}
+
+declare global {
+  interface Window {
+    __world?: WorldDebugApi;
+  }
+}

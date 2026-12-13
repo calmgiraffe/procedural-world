@@ -1,0 +1,178 @@
+/**
+ * Screenshot capture from fixed camera presets.
+ *
+ *   npm run shots -- <stage> [--only=a,b] [--preview] [--seed=N] [--size=1600x900]
+ *                            [--query=erosion=0&time=8]   (extra URL parameters)
+ *                            [--reflections=0]             (sky-only water reflection)
+ *
+ * Writes screenshots/<stage>/<preset>.png and exits non-zero if the page
+ * logged errors (shader compile failures, exceptions, ...).
+ */
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import type { PlayerMode } from '../src/core/debugTypes.ts';
+import {
+  ROOT,
+  launchBrowser,
+  startServer,
+  waitFrames,
+  waitReady,
+  waitSettled,
+  watchConsole,
+  withWorld,
+} from './browser.ts';
+
+interface Preset {
+  name: string;
+  /** Fixed horizontal position (relative to the spawn point if `fromSpawn`)... */
+  fromSpawn?: boolean;
+  x?: number;
+  z?: number;
+  /** ...or a location found by searching for a biome. */
+  biome?: string;
+  /** Camera height above the ground (or absolute `y`). */
+  aboveGround?: number;
+  y?: number;
+  yaw: number;
+  pitch: number;
+  /** Moves the camera this far back from the target along the view direction. */
+  back?: number;
+  time: number;
+  wireframe?: boolean;
+  mode?: PlayerMode;
+}
+
+const PRESETS: Preset[] = [
+  { name: 'overview', fromSpawn: true, aboveGround: 220, yaw: 35, pitch: -14, time: 10.5 },
+  { name: 'horizon', fromSpawn: true, aboveGround: 30, yaw: 125, pitch: -2, time: 15 },
+  { name: 'wireframe', fromSpawn: true, aboveGround: 260, yaw: 120, pitch: -24, time: 12, wireframe: true },
+  { name: 'lod-seams', fromSpawn: true, aboveGround: 260, yaw: 120, pitch: -24, time: 12 },
+  { name: 'erosion-hills', biome: 'grassland', aboveGround: 70, yaw: 30, pitch: -12, back: 350, time: 10 },
+  { name: 'mountains', biome: 'snowyPeaks', aboveGround: 160, yaw: 200, pitch: -9, back: 900, time: 11 },
+  { name: 'coast', biome: 'beach', aboveGround: 22, yaw: 140, pitch: -7, back: 140, time: 16 },
+  { name: 'forest', biome: 'forest', aboveGround: 3, yaw: 60, pitch: -2, time: 13 },
+  { name: 'grassland', biome: 'grassland', aboveGround: 2.5, yaw: 300, pitch: -3, time: 9.5 },
+  { name: 'forest-aerial', biome: 'forest', aboveGround: 60, yaw: 60, pitch: -10, back: 300, time: 15 },
+  { name: 'meadow', x: 14, z: 836, aboveGround: 1.7, yaw: 20, pitch: -4, time: 11 },
+  { name: 'meadow-backlit', x: 14, z: 836, aboveGround: 1.7, yaw: 200, pitch: -4, time: 11 },
+  { name: 'desert', biome: 'desert', aboveGround: 35, yaw: 30, pitch: -8, back: 180, time: 14 },
+  { name: 'tundra', biome: 'tundra', aboveGround: 35, yaw: 80, pitch: -8, back: 180, time: 12 },
+  { name: 'sunset', biome: 'beach', aboveGround: 45, yaw: 95, pitch: -2, back: 350, time: 17.8 },
+  { name: 'dusk', biome: 'beach', aboveGround: 45, yaw: 95, pitch: 2, back: 350, time: 18.25 },
+  { name: 'ocean', biome: 'ocean', aboveGround: 25, yaw: 250, pitch: -6, time: 9 },
+  { name: 'underwater', biome: 'ocean', y: -3, yaw: 250, pitch: 14, time: 11 },
+  { name: 'night-sea', fromSpawn: true, aboveGround: 120, yaw: 35, pitch: -10, time: 22.5 },
+  { name: 'night', fromSpawn: true, aboveGround: 70, yaw: 180, pitch: 12, time: 23.5 },
+  { name: 'walk', x: 14, z: 836, yaw: 200, pitch: -2, time: 10, mode: 'walk' },
+  { name: 'walk-forest', biome: 'forest', yaw: 60, pitch: 4, time: 13, mode: 'walk' },
+  { name: 'walk-beach', biome: 'beach', yaw: 140, pitch: -2, time: 16, mode: 'walk' },
+];
+
+function arg(name: string): string | null {
+  const prefix = `--${name}=`;
+  const hit = process.argv.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
+
+async function main(): Promise<void> {
+  const stage = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? 'latest';
+  const only = arg('only')?.split(',') ?? null;
+  const seed = Number(arg('seed') ?? '12345');
+  const [width, height] = (arg('size') ?? '1600x900').split('x').map(Number);
+  const usePreview = process.argv.includes('--preview');
+  const extraQuery = arg('query');
+  const reflections = arg('reflections') !== '0';
+  const outDir = path.join(ROOT, 'screenshots', stage);
+  await mkdir(outDir, { recursive: true });
+
+  const server = await startServer(usePreview ? 'preview' : 'dev');
+  const browser = await launchBrowser(true);
+  let failed = false;
+  try {
+    const page = await browser.newPage({ viewport: { width: width ?? 1600, height: height ?? 900 } });
+    const log = watchConsole(page);
+    await page.goto(`${server.url}?seed=${seed}&debug=1${extraQuery ? `&${extraQuery}` : ''}`);
+    await waitReady(page);
+    const renderer = await withWorld(page, (api) => api.stats().renderer, null);
+    console.log(`[shots] ${server.url}  seed=${seed}  WebGL: ${renderer}`);
+
+    for (const preset of PRESETS) {
+      if (only && !only.includes(preset.name)) continue;
+      let x = preset.x ?? 0;
+      let z = preset.z ?? 0;
+      if (preset.fromSpawn) {
+        const sp = await withWorld(page, (api) => api.spawnPoint(), null);
+        x += sp.x;
+        z += sp.z;
+      }
+      if (preset.biome) {
+        const loc = await withWorld(page, (api, b) => api.findBiome(b), preset.biome);
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no ${preset.biome} location (not implemented yet?)`);
+          continue;
+        }
+        x = loc.x;
+        z = loc.z;
+      }
+      if (preset.back) {
+        const yaw = (preset.yaw * Math.PI) / 180;
+        x += Math.sin(yaw) * preset.back;
+        z += Math.cos(yaw) * preset.back;
+      }
+      const started = Date.now();
+      await withWorld(
+        page,
+        (api, p) => {
+          api.setMode('fly');
+          api.setWireframe(p.wireframe);
+          api.setReflections(p.reflections);
+          api.setTime(p.time, 0);
+          api.setCamera(
+            p.y === undefined
+              ? { x: p.x, z: p.z, aboveGround: p.aboveGround, yaw: p.yaw, pitch: p.pitch }
+              : { x: p.x, z: p.z, y: p.y, yaw: p.yaw, pitch: p.pitch },
+          );
+          if (p.mode === 'walk') api.setMode('walk');
+        },
+        {
+          x,
+          z,
+          y: preset.y,
+          aboveGround: preset.aboveGround ?? 2,
+          yaw: preset.yaw,
+          pitch: preset.pitch,
+          time: preset.time,
+          wireframe: preset.wireframe ?? false,
+          mode: preset.mode ?? 'fly',
+          reflections,
+        },
+      );
+      await waitFrames(page, 3);
+      await waitSettled(page);
+      await waitFrames(page, 12);
+      const file = path.join(outDir, `${preset.name}.png`);
+      await page.screenshot({ path: file });
+      const s = await withWorld(page, (api) => api.stats(), null);
+      console.log(
+        `[shots] ${preset.name.padEnd(14)} ${((Date.now() - started) / 1000).toFixed(1)}s  ` +
+          `pos=(${s.position.map((v) => v.toFixed(0)).join(', ')}) biome=${s.biome} ` +
+          `calls=${s.drawCalls} tris=${s.triangles} chunks=${s.chunksLoaded}`,
+      );
+    }
+
+    if (log.warnings.length) console.log(`[shots] ${log.warnings.length} console warnings:\n  ${log.warnings.slice(0, 15).join('\n  ')}`);
+    if (log.errors.length) {
+      failed = true;
+      console.error(`[shots] ${log.errors.length} console errors:\n  ${log.errors.slice(0, 25).join('\n  ')}`);
+    }
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+  if (failed) process.exitCode = 1;
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exitCode = 1;
+});
