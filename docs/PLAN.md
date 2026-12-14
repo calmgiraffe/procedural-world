@@ -169,6 +169,16 @@ _(Each step adds what was decided or changed, with the date.)_
     - a scratch sweep of 100 seeds passed coverage and the 35% cap for every seed (largest share: p90 27%, max 32%)
   - `App.biomeWeightsAt` and `__world.biomeWeightsAt(x, z)` return the new weights at the loaded ground. The HUD label switches in A4.
   - Verify passed: the perf gate's p99 was 16.8 ms in every phase.
+- **2026-12-14, A1 revised: smaller biomes** (at your request: walking through one took too long).
+  - Cells are 900 m (was 1.8 km), a deviation from the plan's "about 1.8 km". Neighbouring sites are now at most 1.99 km apart. The temperature gradient therefore doubles to 1.4 °C/km and still keeps neighbours within 2.78 °C. Pole spacing is 26 km (was 52 km). Climate zones are about half their old size: temperate land is about 6–7 km across.
+  - A cell's moisture is now 0.4 × the regional field (~10 km) + 0.6 × a finer field (4 km wavelength, 2 octaves), plus a per-cell offset of ±0.08. Biomes within one climate zone form patches of a few km.
+  - Same-biome stretches along random straight lines (3 test seeds), before → after: median 2.3 → 1.3 km, p75 4.6 → 2.3 km, p90 7.3 → 3.7 km. At walking speed, the median is about 5 minutes.
+  - All agreed checks still pass with unchanged thresholds:
+    - largest difference between neighbouring sites: 2.51 °C
+    - border width: p5 47–48 m, median 73–75 m, p95 156–164 m
+    - largest land share: 27%
+    - 100-seed sweep: 100/100 pass (largest share p90 27%, max 32%)
+  - Verify passed: the perf gate's p99 was 16.8 ms in every phase.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

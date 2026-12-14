@@ -1,5 +1,5 @@
 /**
- * Biome regions: jittered Voronoi cells about 1.8 km across, looked up
+ * Biome regions: jittered Voronoi cells about 900 m across, looked up
  * through a ±250 m domain warp so borders are organic. Each cell's biome
  * comes from a Whittaker-style table, using the temperature and moisture at
  * the cell's site plus the site's base height.
@@ -51,13 +51,13 @@ import {
  */
 export const TEMPERATURE = {
   /** Pole lattice spacing, m. */
-  poleSpacing: 52000,
+  poleSpacing: 26000,
   /** Pole jitter, as a fraction of the spacing (each axis, ±). */
   poleJitter: 0.3,
   /** °C at a point equally far from a warm and a cool pole. */
   mid: 11,
   /** Gradient limit g, °C per meter. */
-  gradient: 0.7 / 1000,
+  gradient: 1.4 / 1000,
   /** Clamp K, °C either side of `mid`. */
   clamp: 14,
 } as const;
@@ -137,7 +137,7 @@ export class TemperatureField {
 
 export const REGIONS = {
   /** Voronoi cell lattice spacing, m. */
-  cellSize: 1800,
+  cellSize: 900,
   /**
    * Site jitter, as a fraction of a cell (each axis, ±). At <= 0.3 every
    * cell within the blend distance of a point is in its 3x3 block.
@@ -148,6 +148,15 @@ export const REGIONS = {
   warpWavelength: 1600,
   /** Blend distance R, m: weight ∝ max(0, 1 − (d − dmin) / R). */
   blend: 90,
+  /**
+   * Site moisture: the regional moisture field (~10 km) mixed with a finer
+   * field (wavelength in m) and a per-cell offset (±), so biomes within one
+   * climate zone form patches of a few km instead of tens.
+   */
+  moistureRegional: 0.4,
+  moistureWavelength: 4000,
+  moistureFineAmp: 0.75,
+  moistureJitter: 0.08,
 } as const;
 
 /** Largest distance between the sites of two cells in one 3x3 block (diagonal neighbours). */
@@ -225,6 +234,7 @@ export class BiomeRegions {
   private readonly siteSeed: number;
   private readonly warpX: Simplex2;
   private readonly warpZ: Simplex2;
+  private readonly moistureFine: Simplex2;
   private readonly cells = new Map<number, number>();
   private readonly region = new Float64Array(REGION_BIOME_COUNT);
   private readonly cellDist = new Float64Array(9);
@@ -236,6 +246,7 @@ export class BiomeRegions {
     this.siteSeed = deriveSeed(seed, 41);
     this.warpX = new Simplex2(deriveSeed(seed, 42));
     this.warpZ = new Simplex2(deriveSeed(seed, 43));
+    this.moistureFine = new Simplex2(deriveSeed(seed, 44));
   }
 
   /** Site of cell (i, j), x in meters. */
@@ -253,9 +264,19 @@ export class BiomeRegions {
     const x = this.siteX(i, j);
     const z = this.siteZ(i, j);
     const temp = this.temperature.at(x, z);
-    const moisture = this.source.climateAt(x, z).moisture;
+    const moisture = this.siteMoisture(i, j, x, z);
     const height = this.source.heightAt(x, z);
     return { i, j, x, z, biome: classifyCell(temp, moisture, height), temp, moisture, height };
+  }
+
+  /** Moisture 0..1 at the site (x, z) of cell (i, j); see REGIONS.moisture*. */
+  private siteMoisture(i: number, j: number, x: number, z: number): number {
+    const R = REGIONS;
+    const L = R.moistureWavelength;
+    const fine = 0.5 + R.moistureFineAmp * fbm(this.moistureFine, x / L, z / L, 2);
+    const jitter = R.moistureJitter * (2 * toUnit(hash3(this.siteSeed, i, j, 3)) - 1);
+    const m = R.moistureRegional * this.source.climateAt(x, z).moisture + (1 - R.moistureRegional) * fine + jitter;
+    return m < 0 ? 0 : m > 1 ? 1 : m;
   }
 
   /** Biome of cell (i, j), memoised. */
