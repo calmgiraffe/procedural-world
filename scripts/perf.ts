@@ -116,8 +116,10 @@ async function main(): Promise<void> {
     await page.waitForTimeout(4000);
     const coast = await withWorld(page, (api) => api.frameSamples(true), null);
     print('coast', summarize(coast));
-    // Phase 3: eye level in a meadow by a wood (grass, full-detail trees).
-    await withWorld(page, (api) => api.setCamera({ x: 14, z: 836, aboveGround: 1.7, yaw: 20, pitch: -4 }), null);
+    // Phase 3: eye level in a meadow by a wood (grass, full-detail trees), found by search.
+    const meadow = await withWorld(page, (api) => api.findMeadow(), null);
+    if (!meadow) throw new Error('no meadow found');
+    await withWorld(page, (api, p) => api.setCamera({ x: p.x, z: p.z, aboveGround: 1.7, yaw: p.yaw, pitch: -4 }), meadow);
 
     await waitFrames(page, 3);
     await waitSettled(page);
@@ -125,6 +127,17 @@ async function main(): Promise<void> {
     await page.waitForTimeout(4000);
     const ground = await withWorld(page, (api) => api.frameSamples(true), null);
     print('ground', summarize(ground));
+    // Phase 4: eye level inside rainforest, where vegetation is densest.
+    const jungleSpot = await withWorld(page, (api) => api.findBiomeBorder('rainforest', null, 0.95), null);
+    if (!jungleSpot) throw new Error('no rainforest found');
+    await withWorld(page, (api, p) => api.setCamera({ x: p.x, z: p.z, aboveGround: 1.7, yaw: 30, pitch: -2 }), jungleSpot);
+
+    await waitFrames(page, 3);
+    await waitSettled(page);
+    await withWorld(page, (api) => api.frameSamples(true), null);
+    await page.waitForTimeout(4000);
+    const jungle = await withWorld(page, (api) => api.frameSamples(true), null);
+    print('jungle', summarize(jungle));
     await withWorld(page, (api, p) => api.setCamera({ x: p.x, z: p.z, aboveGround: 90, yaw: p.yaw, pitch: -8 }), { ...start, yaw: yawDeg });
 
     await waitFrames(page, 3);
@@ -171,7 +184,7 @@ async function main(): Promise<void> {
     if (process.argv.includes('--gate')) {
       // Pass/fail limits for `npm run verify` (vsync run: frames should sit at 16.7 ms).
       const problems: string[] = [];
-      const phases: [string, FrameSample[]][] = [['hover', hover], ['coast', coast], ['ground', ground], ['flight', flight]];
+      const phases: [string, FrameSample[]][] = [['hover', hover], ['coast', coast], ['ground', ground], ['jungle', jungle], ['flight', flight]];
       for (const [name, samples] of phases) {
         const s = summarize(samples);
         if (s.p99 > GATE_P99_MS) problems.push(`${name}: p99 ${s.p99.toFixed(1)} ms > ${GATE_P99_MS}`);

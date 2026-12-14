@@ -1,6 +1,6 @@
 /**
- * Stage A1: the biome region map and its weights (see docs/PLAN.md, Stage A
- * verification). Thresholds are fixed by the plan: if one fails, the
+ * Stage A: the biome region map and its weights, terrain shape, textures,
+ * vegetation and fog (see docs/PLAN.md, Stage A verification). Thresholds are fixed by the plan: if one fails, the
  * generator changes, not the check.
  */
 import { hash3, toUnit } from '../src/core/rng.ts';
@@ -8,10 +8,14 @@ import { BIOME_TEX_SIZE, BIOME_TEX_SPACING, CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE
 import {
   BIOME_ALPINE,
   BIOME_COUNT,
+  BIOME_DECIDUOUS,
   BIOME_DESERT,
   BIOME_GRASSLAND,
   BIOME_MARSH,
+  BIOME_MATERIALS,
   BIOME_MESA,
+  BIOME_RAINFOREST,
+  BIOME_TAIGA,
   BIOME_TUNDRA,
   BIOME_OCEAN,
   BIOMES,
@@ -37,6 +41,20 @@ import {
 import { ChunkGenerator, fillBiomeTextures } from '../src/terrain/chunkGen.ts';
 import { TerrainShape } from '../src/terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from '../src/terrain/spawn.ts';
+import { chunkByteAt, chunkHeightAt } from '../src/terrain/sampling.ts';
+import {
+  SP_BROADLEAF,
+  SP_CONIFER,
+  SP_DEAD,
+  SP_JUNGLE,
+  SP_REEDS,
+  SPECIES,
+  SPECIES_COUNT,
+  SPECIES_ODDS,
+  VEG_STRIDE,
+  speciesOdds,
+} from '../src/vegetation/species.ts';
+import { BiomeAtmosphere, FOG_EASE_SECONDS } from '../src/sky/biomeAtmosphere.ts';
 import { assert, test } from './harness.ts';
 
 const SEEDS = [12345, 777, 31337];
@@ -583,4 +601,151 @@ test('A3 biome textures: each texel\'s 8 bytes sum to 255, each within ±1 of th
   fillBiomeTextures(w.regions, cx, cz, tex);
   const d = new ChunkGenerator(w.seed).generate(cx, cz);
   assert(d.biome.length === tex.length && d.biome.every((v, k) => v === tex[k]), 'ChunkData.biome differs from fillBiomeTextures');
+});
+
+// ---------------------------------------------------------------------------
+// A4: vegetation and fog
+// ---------------------------------------------------------------------------
+
+test('A4 vegetation: each biome\'s tree odds equal its canopy density (near trees match the far canopy)', () => {
+  for (let b = 0; b < BIOME_COUNT; b++) {
+    const trees = SPECIES_ODDS[SP_CONIFER][b] + SPECIES_ODDS[SP_BROADLEAF][b] + SPECIES_ODDS[SP_JUNGLE][b];
+    const canopy = BIOME_MATERIALS[BIOMES[b]].canopyDensity;
+    assert(Math.abs(trees - canopy) < 1e-12, `${BIOMES[b]}: tree odds ${trees} vs canopy density ${canopy}`);
+  }
+});
+
+test('A4 vegetation: no plant where its species\' odds are 0; reeds, jungle trees and dead trees grow in their biomes', () => {
+  const sampled = [BIOME_MARSH, BIOME_RAINFOREST, BIOME_DESERT, BIOME_MESA, BIOME_TUNDRA, BIOME_TAIGA, BIOME_DECIDUOUS, BIOME_GRASSLAND, BIOME_ALPINE];
+  /** Species that must appear in a sample chunk of the biome. */
+  const expected: [number, number][] = [
+    [BIOME_MARSH, SP_REEDS],
+    [BIOME_RAINFOREST, SP_JUNGLE],
+    [BIOME_DESERT, SP_DEAD],
+    [BIOME_MESA, SP_DEAD],
+    [BIOME_TUNDRA, SP_DEAD],
+  ];
+  const full = new Float64Array(BIOME_COUNT);
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const gen = new ChunkGenerator(seed);
+    let checked = 0;
+    const report: string[] = [];
+    for (const biome of sampled) {
+      const [chunk] = biomeChunks(w, biome, 1);
+      assert(chunk !== undefined, `seed ${seed}: no ${BIOMES[biome]} chunk`);
+      const [cx, cz] = chunk;
+      const d = gen.generate(cx, cz);
+      const v = d.vegetation;
+      const counts = new Array<number>(SPECIES_COUNT).fill(0);
+      for (let k = 0; k < v.count; k++) {
+        const o = k * VEG_STRIDE;
+        const x = v.instances[o];
+        const z = v.instances[o + 2];
+        const species = v.instances[o + 5];
+        counts[species]++;
+        // Weights recomputed here from the chunk's drawn height and normal.
+        const h = chunkHeightAt(d.heights, x, z);
+        const nx = chunkByteAt(d.normals, x, z, 0) * 2 - 1;
+        const nz = chunkByteAt(d.normals, x, z, 1) * 2 - 1;
+        const slope = 1 - Math.sqrt(Math.max(0, 1 - nx * nx - nz * nz));
+        w.regions.biomeWeightsAt(cx * CHUNK_SIZE + x, cz * CHUNK_SIZE + z, h, slope, full);
+        const odds = speciesOdds(species, full);
+        assert(odds > 0, `seed ${seed} chunk ${cx},${cz}: ${SPECIES[species]} at (${x.toFixed(2)}, ${z.toFixed(2)}) where its odds are 0`);
+        checked++;
+      }
+      for (const [b, sp] of expected) {
+        if (b === biome) assert(counts[sp] > 0, `seed ${seed}: no ${SPECIES[sp]} in the ${BIOMES[b]} chunk ${cx},${cz}`);
+      }
+      report.push(`${BIOMES[biome]} ${SPECIES.map((n, k) => (counts[k] ? `${n} ${counts[k]}` : '')).filter(Boolean).join(', ')}`);
+    }
+    console.log(`        seed ${seed}: ${checked} plants checked\n          ${report.join('\n          ')}`);
+  }
+});
+
+/** Biome weights with all of the weight on one biome. */
+function only(biome: number): Float64Array {
+  const w = new Float64Array(BIOME_COUNT);
+  w[biome] = 1;
+  return w;
+}
+
+/** Eased fog density after each frame, simulated at `fps` for `seconds` with targets `at(t)`. */
+function simulateFog(fps: number, seconds: number, at: (t: number, out: Float64Array) => Float64Array): { t: number[]; density: number[]; tint: number[][] } {
+  const fog = new BiomeAtmosphere();
+  const w = new Float64Array(BIOME_COUNT);
+  fog.update(at(0, w), 0);
+  const out = { t: [0], density: [fog.density], tint: [[...fog.tint]] };
+  const frames = Math.round(seconds * fps);
+  for (let f = 1; f <= frames; f++) {
+    const t = f / fps;
+    fog.update(at(t, w), 1 / fps);
+    out.t.push(t);
+    out.density.push(fog.density);
+    out.tint.push([...fog.tint]);
+  }
+  return out;
+}
+
+test('A4 fog easing: reaches 95% of a step in 2 s ±10% at 30, 60 and 144 fps', () => {
+  const grass = only(BIOME_GRASSLAND);
+  const marsh = only(BIOME_MARSH);
+  for (const fps of [30, 60, 144]) {
+    const run = simulateFog(fps, 4, (t, out) => {
+      out.set(t > 0 ? marsh : grass);
+      return out;
+    });
+    const d0 = run.density[0];
+    const d1 = run.density[run.density.length - 1];
+    const k = run.density.findIndex((d) => (d - d0) / (2.4 - d0) >= 0.95);
+    const t95 = run.t[k];
+    console.log(`        ${fps} fps: 95% at ${t95.toFixed(3)} s (density ${d0} -> ${d1.toFixed(4)})`);
+    assert(k > 0 && Math.abs(t95 - FOG_EASE_SECONDS) <= 0.1 * FOG_EASE_SECONDS, `${fps} fps: 95% reached at ${t95} s`);
+  }
+});
+
+test('A4 fog easing: the same at 30 and 144 fps within 1% while flying across biome borders', () => {
+  // Grassland -> marsh -> desert -> taiga, each border crossed in 0.4-0.6 s
+  // (an 80 m border at fast flying speed), then holding still.
+  const path: [number, number, number, number][] = [
+    // start, end of the crossing (s), from, to
+    [0.3, 0.8, BIOME_GRASSLAND, BIOME_MARSH],
+    [1.6, 2.0, BIOME_MARSH, BIOME_DESERT],
+    [2.5, 3.1, BIOME_DESERT, BIOME_TAIGA],
+  ];
+  const at = (t: number, out: Float64Array): Float64Array => {
+    out.fill(0);
+    out[BIOME_GRASSLAND] = 1;
+    for (const [t0, t1, a, b] of path) {
+      const u = t <= t0 ? 0 : t >= t1 ? 1 : (t - t0) / (t1 - t0);
+      const s = u * u * (3 - 2 * u);
+      const moved = out[a] * s;
+      out[a] -= moved;
+      out[b] += moved;
+    }
+    return out;
+  };
+  const slow = simulateFog(30, 6, at);
+  const fast = simulateFog(144, 6, at);
+  // Compare at common frame times (every 1/6 s); differences as a fraction of each channel's range.
+  const channels = (r: typeof slow, k: number): number[] => [r.density[k], ...r.tint[k]];
+  const lo = [Infinity, Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity, -Infinity];
+  for (const r of [slow, fast]) {
+    for (let k = 0; k < r.t.length; k++) {
+      channels(r, k).forEach((v, c) => {
+        lo[c] = Math.min(lo[c], v);
+        hi[c] = Math.max(hi[c], v);
+      });
+    }
+  }
+  let worst = 0;
+  for (let k = 0; k < slow.t.length; k += 5) {
+    const kf = Math.round(slow.t[k] * 144);
+    const a = channels(slow, k);
+    const b = channels(fast, kf);
+    for (let c = 0; c < 4; c++) worst = Math.max(worst, Math.abs(a[c] - b[c]) / (hi[c] - lo[c]));
+  }
+  console.log(`        largest difference: ${(100 * worst).toFixed(3)}% of the range`);
+  assert(worst <= 0.01, `30 vs 144 fps differ by ${(100 * worst).toFixed(2)}%`);
 });

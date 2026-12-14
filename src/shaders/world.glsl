@@ -12,6 +12,7 @@ uniform vec3 uSkyAmbient;
 uniform vec3 uGroundAmbient;
 uniform float uFogDensity;
 uniform float uFogFalloff;
+uniform vec3 uFogTint;
 uniform vec2 uEdgeFade;
 uniform float uNight;
 uniform float uTime;
@@ -27,9 +28,15 @@ vec3 skyRadiance(vec3 dir) {
   return texture2D(uSkyLut, skyLutUv(dir, uSunDir)).rgb * uSunIntensity;
 }
 
+// The biome's haze tint: full at the horizon, gone higher up the sky. The
+// sky dome uses it too, so fogged terrain still fades into the sky.
+vec3 hazeTint(vec3 dir) {
+  return mix(uFogTint, vec3(1.0), smoothstep(0.03, 0.45, dir.y));
+}
+
 vec3 fogColorFor(vec3 dir) {
   vec3 d = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
-  return skyRadiance(d) + uNight * vec3(0.0025, 0.004, 0.009);
+  return skyRadiance(d) * hazeTint(d) + uNight * vec3(0.0025, 0.004, 0.009);
 }
 
 // Light scattered toward the viewer by a deep column of water.

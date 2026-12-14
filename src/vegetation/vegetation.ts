@@ -47,6 +47,8 @@ import {
   SP_BROADLEAF,
   SP_CACTUS,
   SP_CONIFER,
+  SP_DEAD,
+  SP_JUNGLE,
   SP_PALM,
   SP_ROCK,
   SPECIES_COUNT,
@@ -76,6 +78,9 @@ const TINT_A: [number, number, number][] = [
   [0.85, 0.9, 0.9], // cactus
   [1.0, 1.0, 1.0], // bush: lush
   [0.82, 0.82, 0.85], // rock: cool grey
+  [0.85, 1.0, 0.85], // jungle: deep green
+  [0.8, 0.76, 0.72], // dead tree: dark weathered wood
+  [0.9, 1.0, 0.85], // reeds: fresh green
 ];
 const TINT_B: [number, number, number][] = [
   [1.15, 1.15, 1.0], // conifer: lighter
@@ -84,6 +89,9 @@ const TINT_B: [number, number, number][] = [
   [1.1, 1.1, 0.95], // cactus
   [2.4, 1.05, 1.5], // bush: dry olive-brown scrub
   [1.5, 1.12, 0.78], // rock: warm sandstone
+  [1.15, 1.2, 0.8], // jungle: lighter, yellower
+  [2.0, 1.95, 1.85], // dead tree: sun-bleached grey
+  [2.2, 1.6, 1.0], // reeds: dry straw
 ];
 
 /** A mesh with its own (chunk-sized) bounds for frustum culling; see ChunkMesh. */
@@ -203,6 +211,7 @@ export class Vegetation {
       VEG_LOD: lod,
       SPECIES_COUNT,
       SP_ROCK,
+      SP_DEAD,
       FADE_FRACTION: FADE_FRACTION.toFixed(3),
     };
     if (depthOnly) defines.DEPTH_ONLY = 1;
@@ -444,6 +453,8 @@ export class Vegetation {
         else if (species === SP_BROADLEAF) r = 0.36 * scale;
         else if (species === SP_PALM) r = 0.24 * scale;
         else if (species === SP_CACTUS) r = 0.34 * scale;
+        else if (species === SP_JUNGLE) r = 0.5 * scale;
+        else if (species === SP_DEAD) r = 0.26 * scale;
         else if (species === SP_ROCK && scale > 0.9) r = 0.6 * scale * (1 + 0.35 * shape);
         else continue;
         const px = e.originX + src[o] - x;

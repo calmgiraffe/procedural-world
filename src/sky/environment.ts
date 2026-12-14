@@ -19,7 +19,8 @@ import {
 import { SunLight } from 'three/addons/lights/SunLight.js';
 import { skyAmbient, sunTransmittanceAt } from './atmosphere.ts';
 import { TimeOfDay } from './timeOfDay.ts';
-import { createWorldUniforms, type WorldUniforms } from './worldUniforms.ts';
+import { BiomeAtmosphere } from './biomeAtmosphere.ts';
+import { createWorldUniforms, FOG_DENSITY, type WorldUniforms } from './worldUniforms.ts';
 import atmosphereGlsl from './shaders/atmosphere.glsl?raw';
 import skyLutFrag from './shaders/skyLut.frag.glsl?raw';
 import fullscreenVert from './shaders/fullscreen.vert.glsl?raw';
@@ -58,6 +59,8 @@ export class Environment {
   /** GLSL prefix for materials that use the world uniforms. */
   static readonly glsl = `${atmosphereGlsl}\n${worldGlsl}`;
   exposure = 1;
+  /** Biome fog at the camera, eased (see biomeAtmosphere.ts). */
+  readonly biomeFog = new BiomeAtmosphere();
 
   private readonly lutTarget: WebGLRenderTarget;
   private readonly lutScene = new Scene();
@@ -243,6 +246,17 @@ export class Environment {
     renderer.setRenderTarget(this.lutTarget);
     renderer.render(this.lutScene, this.lutCamera);
     renderer.setRenderTarget(prev);
+  }
+
+  /**
+   * Eases the fog tint and density toward the blend for the biome weights
+   * under the camera (BIOME_COUNT, sum 1) over `dt` seconds.
+   */
+  updateBiomeFog(weights: Float64Array, dt: number): void {
+    const f = this.biomeFog;
+    f.update(weights, dt);
+    this.uniforms.uFogTint.value.setRGB(f.tint[0], f.tint[1], f.tint[2]);
+    this.uniforms.uFogDensity.value = FOG_DENSITY * f.density;
   }
 
   dispose(): void {

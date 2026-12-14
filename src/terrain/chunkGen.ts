@@ -89,7 +89,7 @@ export class ChunkGenerator {
     this.shape.fillClimate(cx * CHUNK_CELLS, cz * CHUNK_CELLS, S, S, climate);
     const biome = new Uint8Array(REGION_TEXTURES * BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4);
     fillBiomeTextures(this.shape.regions, cx, cz, biome);
-    const vegetation = placeVegetation(this.seed, cx, cz, heights, normals, climate);
+    const vegetation = placeVegetation(this.seed, cx, cz, heights, normals, climate, this.shape.regions);
 
     return {
       cx,

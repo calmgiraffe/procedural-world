@@ -28,8 +28,10 @@ interface Preset {
   fromSpawn?: boolean;
   x?: number;
   z?: number;
-  /** ...or a location found by searching for a biome. */
+  /** ...or a location found by searching for a biome of the biome set... */
   biome?: string;
+  /** ...or a meadow by a wood (`findMeadow`). */
+  meadow?: boolean;
   /**
    * ...or for a spot in the new biome set (Stage A): groups `a` and `b`
    * (names joined by '|') each with weight >= minEach, or `a` alone.
@@ -38,8 +40,8 @@ interface Preset {
   /** Camera height above the ground (or absolute `y`). */
   aboveGround?: number;
   y?: number;
-  /** Degrees; 'uphill' faces uphill at a `border` search hit. */
-  yaw: number | 'uphill';
+  /** Degrees; 'uphill' faces uphill at a `border` search hit, 'wood' faces the wood at a meadow. */
+  yaw: number | 'uphill' | 'wood';
   pitch: number;
   /** Moves the camera this far back from the target along the view direction. */
   back?: number;
@@ -48,34 +50,44 @@ interface Preset {
   mode?: PlayerMode;
 }
 
+const OTHER_LAND = (biome: string): string =>
+  ['grassland', 'deciduous', 'taiga', 'tundra', 'desert', 'mesa', 'marsh', 'rainforest'].filter((b) => b !== biome).join('|');
+
 const PRESETS: Preset[] = [
   { name: 'overview', fromSpawn: true, aboveGround: 220, yaw: 35, pitch: -14, time: 10.5 },
   { name: 'horizon', fromSpawn: true, aboveGround: 30, yaw: 125, pitch: -2, time: 15 },
   { name: 'wireframe', fromSpawn: true, aboveGround: 260, yaw: 120, pitch: -24, time: 12, wireframe: true },
   { name: 'lod-seams', fromSpawn: true, aboveGround: 260, yaw: 120, pitch: -24, time: 12 },
   { name: 'erosion-hills', biome: 'grassland', aboveGround: 70, yaw: 30, pitch: -12, back: 350, time: 10 },
-  { name: 'mountains', biome: 'snowyPeaks', aboveGround: 160, yaw: 200, pitch: -9, back: 900, time: 11 },
-  { name: 'coast', biome: 'beach', aboveGround: 22, yaw: 140, pitch: -7, back: 140, time: 16 },
-  { name: 'forest', biome: 'forest', aboveGround: 3, yaw: 60, pitch: -2, time: 13 },
+  { name: 'mountains', biome: 'alpine', aboveGround: 160, yaw: 200, pitch: -9, back: 900, time: 11 },
+  { name: 'coast', biome: 'coast', aboveGround: 22, yaw: 140, pitch: -7, back: 140, time: 16 },
+  { name: 'forest', biome: 'deciduous', aboveGround: 3, yaw: 60, pitch: -2, time: 13 },
   { name: 'grassland', biome: 'grassland', aboveGround: 2.5, yaw: 300, pitch: -3, time: 9.5 },
-  { name: 'forest-aerial', biome: 'forest', aboveGround: 60, yaw: 60, pitch: -10, back: 300, time: 15 },
-  { name: 'meadow', x: 14, z: 836, aboveGround: 1.7, yaw: 20, pitch: -4, time: 11 },
-  { name: 'meadow-backlit', x: 14, z: 836, aboveGround: 1.7, yaw: 200, pitch: -4, time: 11 },
+  { name: 'forest-aerial', biome: 'deciduous', aboveGround: 60, yaw: 60, pitch: -10, back: 300, time: 15 },
+  { name: 'meadow', meadow: true, aboveGround: 1.7, yaw: 'wood', pitch: -4, time: 11 },
+  { name: 'meadow-backlit', meadow: true, aboveGround: 1.7, yaw: 200, pitch: -4, time: 11 },
   { name: 'desert', biome: 'desert', aboveGround: 35, yaw: 30, pitch: -8, back: 180, time: 14 },
   { name: 'tundra', biome: 'tundra', aboveGround: 35, yaw: 80, pitch: -8, back: 180, time: 12 },
-  { name: 'sunset', biome: 'beach', aboveGround: 45, yaw: 95, pitch: -2, back: 350, time: 17.8 },
-  { name: 'dusk', biome: 'beach', aboveGround: 45, yaw: 95, pitch: 2, back: 350, time: 18.25 },
+  { name: 'sunset', biome: 'coast', aboveGround: 45, yaw: 95, pitch: -2, back: 350, time: 17.8 },
+  { name: 'dusk', biome: 'coast', aboveGround: 45, yaw: 95, pitch: 2, back: 350, time: 18.25 },
   { name: 'ocean', biome: 'ocean', aboveGround: 25, yaw: 250, pitch: -6, time: 9 },
   { name: 'underwater', biome: 'ocean', y: -3, yaw: 250, pitch: 14, time: 11 },
   { name: 'night-sea', fromSpawn: true, aboveGround: 120, yaw: 35, pitch: -10, time: 22.5 },
   { name: 'night', fromSpawn: true, aboveGround: 70, yaw: 180, pitch: 12, time: 23.5 },
-  { name: 'walk', x: 14, z: 836, yaw: 200, pitch: -2, time: 10, mode: 'walk' },
-  { name: 'walk-forest', biome: 'forest', yaw: 60, pitch: 4, time: 13, mode: 'walk' },
-  { name: 'walk-beach', biome: 'beach', yaw: 140, pitch: -2, time: 16, mode: 'walk' },
-  // Stage A (new biome set).
+  { name: 'walk', meadow: true, yaw: 'wood', pitch: -2, time: 10, mode: 'walk' },
+  { name: 'walk-forest', biome: 'deciduous', yaw: 60, pitch: 4, time: 13, mode: 'walk' },
+  { name: 'walk-beach', biome: 'coast', yaw: 140, pitch: -2, time: 16, mode: 'walk' },
+  // Stage A: biome borders from the air, and eye level in the new biomes.
   { name: 'mesa-close', border: { a: 'mesa', b: null, minEach: 0.95 }, aboveGround: 25, yaw: 40, pitch: -8, back: 160, time: 15.5 },
   { name: 'border-desert-mesa', border: { a: 'desert', b: 'mesa' }, aboveGround: 260, yaw: 30, pitch: -24, back: 600, time: 14 },
   { name: 'alpine-treeline', border: { a: 'alpine', b: 'taiga|deciduous', minEach: 0.4 }, aboveGround: 120, yaw: 'uphill', pitch: -6, back: 900, time: 11 },
+  { name: 'border-taiga-tundra', border: { a: 'taiga', b: 'tundra' }, aboveGround: 220, yaw: 50, pitch: -22, back: 500, time: 11.5 },
+  { name: 'border-grassland-deciduous', border: { a: 'grassland', b: 'deciduous' }, aboveGround: 220, yaw: 140, pitch: -22, back: 500, time: 10.5 },
+  { name: 'border-marsh', biome: 'marsh', aboveGround: 160, yaw: 70, pitch: -24, back: 380, time: 9.5 },
+  { name: 'border-rainforest', border: { a: 'rainforest', b: OTHER_LAND('rainforest') }, aboveGround: 220, yaw: 20, pitch: -20, back: 500, time: 13 },
+  { name: 'walk-rainforest', border: { a: 'rainforest', b: null, minEach: 0.95 }, yaw: 30, pitch: 2, time: 12, mode: 'walk' },
+  { name: 'walk-marsh', biome: 'marsh', yaw: 70, pitch: -3, time: 9.5, mode: 'walk' },
+  { name: 'walk-taiga', border: { a: 'taiga', b: null, minEach: 0.95 }, yaw: 120, pitch: 0, time: 11, mode: 'walk' },
 ];
 
 function arg(name: string): string | null {
@@ -108,7 +120,7 @@ async function main(): Promise<void> {
 
     for (const preset of PRESETS) {
       if (only && !only.includes(preset.name)) continue;
-      let yaw = preset.yaw === 'uphill' ? 0 : preset.yaw;
+      let yaw = typeof preset.yaw === 'number' ? preset.yaw : 0;
       let x = preset.x ?? 0;
       let z = preset.z ?? 0;
       if (preset.fromSpawn) {
@@ -124,6 +136,16 @@ async function main(): Promise<void> {
         }
         x = loc.x;
         z = loc.z;
+      }
+      if (preset.meadow) {
+        const loc = await withWorld(page, (api) => api.findMeadow(), null);
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no meadow found`);
+          continue;
+        }
+        x = loc.x;
+        z = loc.z;
+        if (preset.yaw === 'wood') yaw = loc.yaw;
       }
       if (preset.border) {
         const loc = await withWorld(page, (api, q) => api.findBiomeBorder(q.a, q.b, q.minEach), preset.border);

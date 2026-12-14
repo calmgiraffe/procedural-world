@@ -71,13 +71,19 @@ export interface WorldDebugApi {
   setSeed(seed: number): void;
   /** Simulates a held key (by `KeyboardEvent.code`). */
   setKey(code: string, down: boolean): void;
+  /** A spot clearly inside a biome of the biome set (by name, e.g. 'marsh'), nearest the spawn. */
   findBiome(name: string): BiomeLocation | null;
   /**
-   * Nearest land where two groups of the new biome set (names joined by '|')
+   * Nearest land where two groups of the biome set (names joined by '|')
    * each have weight >= minEach; with `b` null, where group `a` has.
    */
   findBiomeBorder(a: string, b: string | null, minEach?: number): BiomeLocation | null;
-  /** Weights of the new biome set (Stage A region map plus overlays) by name; they sum to 1. */
+  /**
+   * Flat, open grassland with deciduous forest 50-160 m away, nearest the
+   * spawn; `yaw` faces the wood. For eye-level checks (grass and trees).
+   */
+  findMeadow(): (BiomeLocation & { yaw: number }) | null;
+  /** Biome weights (region map plus overlays) by name; they sum to 1. */
   biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;
   /** Solid obstacles walking collides with (trunks, boulders) near a position. */

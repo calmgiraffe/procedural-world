@@ -3,9 +3,10 @@
 // it (jitter, height, lean, facing) comes from a hash of that cell, so blades
 // stay put while the ring follows the camera. Height, slope and climate are
 // read from a small terrain window (a copy of the loaded chunks' data around
-// the camera); density and colour follow the same biome weights and grass
-// colours as the terrain shader, so the blades match the ground they grow on.
-// Prepended: biomeWeights() / temperatureAt() (biome table).
+// the camera, with the region biome weights); density, height and colour
+// follow the same biome weights and grass colours as the terrain shader, so
+// the blades match the ground they grow on.
+// Prepended: biomeGlsl() (biomeWeights(), grassParams(), the material table).
 
 #include <common>
 #include <shadowmap_pars_vertex>
@@ -13,6 +14,8 @@
 uniform highp sampler2D uGrassHeight;
 uniform sampler2D uGrassNormal;
 uniform sampler2D uGrassClimate;
+uniform sampler2D uGrassBiomeA;
+uniform sampler2D uGrassBiomeB;
 uniform highp sampler2DArray uDetail;
 uniform vec3 uViewPos;
 uniform float uTime;
@@ -96,26 +99,31 @@ void main() {
   float slope = 1.0 - groundN.y;
   float flow = nt.b;
   float t0 = mix(TEMP_MIN, TEMP_MAX, cl.r);
-  float moist = cl.g;
   float variation = cl.a;
   vec4 wA;
   vec4 wB;
-  biomeWeights(t0, moist, cl.b, h, slope, wA, wB);
+  vec3 wO;
+  biomeWeights(texelFetch(uGrassBiomeA, tc, 0), texelFetch(uGrassBiomeB, tc, 0), t0, h, slope, wA, wB, wO);
+  // No blades under the alpine snow (the terrain's snow line).
+  float snowLine = wO.x * (1.0 - smoothstep(SNOW_T.x, SNOW_T.y, temperatureAt(t0, h)));
+  vec4 pGrass;
+  vec4 pBlades;
+  grassParams(wA, wB, vec3(wO.x - snowLine, wO.yz), pGrass, pBlades);
 
-  // Grass grows where the terrain shows grass: not on rock, sand, snow or
-  // in stream beds; lush in grassland, sparser on forest floors and tundra.
-  float density = (wA.z + wA.w * 0.6 + wB.y * 0.5 + wB.x * 0.1)
+  // Grass grows where the terrain shows grass: per biome (BIOME_MATERIALS
+  // bladeDensity), not on rock or in stream beds, and not at the waterline.
+  float density = pBlades.y
                 * (1.0 - smoothstep(0.26, 0.38, slope))
                 * (1.0 - smoothstep(0.35, 0.7, flow))
-                * (1.0 - wB.z) * step(0.4, h);
+                * step(0.2, h);
   density *= mix(1.0, uThin.z, smoothstep(uThin.x, uThin.y, d));
   if (r1.z >= density) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;
   }
 
-  // Blade shape: tall in grassland, short on forest floors and in the tundra.
-  float tall = (wA.z * 0.6 + wA.w * 0.38 + wB.y * 0.22 + wB.x * 0.3) / max(wA.z + wA.w + wB.y + wB.x, 1e-3);
+  // Blade shape: tall in grassland and marsh, short on forest floors and in the tundra.
+  float tall = pBlades.x / max(pBlades.y, 1e-3);
   float bladeH = tall * (0.55 + 0.9 * r1.w) * (1.0 - smoothstep(uThin.w, uRadius + 0.01, d));
   float level = position.y;
   float yaw = r2.x * 6.2831853;
@@ -131,13 +139,7 @@ void main() {
   p.xz += lean * bend * bladeH;
 
   // Ground colour as the terrain computes it (biome grass colours).
-  vec3 grassLush = vec3(0.105, 0.20, 0.035);
-  vec3 grassForest = vec3(0.075, 0.15, 0.03);
-  vec3 grassTundra = vec3(0.22, 0.21, 0.11);
-  vec3 grassDry = vec3(0.36, 0.30, 0.13);
-  float landSum = max(wA.z + wA.w + wB.y + wB.x, 1e-3);
-  vec3 col = (grassLush * wA.z + grassForest * wA.w + grassTundra * wB.y + grassDry * wB.x) / landSum;
-  col = mix(col, grassDry, (1.0 - smoothstep(0.3, 0.55, moist)) * 0.6);
+  vec3 col = layerColor(pGrass, GRASS_DEFAULT);
   col *= 0.8 + 0.4 * variation;
   float macro2 = textureLod(uDetail, vec3(root.xz / 1024.0 + 0.37, 1.0), 3.0).b;
   col = mix(col, col * vec3(1.15, 1.05, 0.7), macro2 * 0.6);

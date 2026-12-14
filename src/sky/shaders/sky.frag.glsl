@@ -42,7 +42,8 @@ void main() {
   }
   // Below the horizon there is only the fogged edge of the world: use the
   // same horizon colour the fog fades terrain and water into.
-  vec3 col = skyRadiance(normalize(vec3(dir.x, max(dir.y, 0.015), dir.z)));
+  vec3 horizonDir = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
+  vec3 col = skyRadiance(horizonDir) * hazeTint(horizonDir);
 
   // Sun disc with limb darkening.
   float cosSun = dot(dir, uSunDir);

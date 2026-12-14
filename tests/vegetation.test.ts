@@ -12,14 +12,14 @@ const gen = new ChunkGenerator(SEED);
 const FOREST = gen.generate(0, 0);
 
 test('vegetation placement is deterministic per seed and position', () => {
-  const again = placeVegetation(SEED, 0, 0, FOREST.heights, FOREST.normals, FOREST.climate);
+  const again = placeVegetation(SEED, 0, 0, FOREST.heights, FOREST.normals, FOREST.climate, gen.shape.regions);
   const v = FOREST.vegetation;
   assert(v.count > 100, `expected a wooded chunk, got ${v.count} instances`);
   assert(again.count === v.count && again.treeCount === v.treeCount, 'counts differ between runs');
   for (let i = 0; i < v.instances.length; i++) {
     assert(again.instances[i] === v.instances[i], `instance float ${i} differs between runs`);
   }
-  const other = placeVegetation(SEED + 1, 0, 0, FOREST.heights, FOREST.normals, FOREST.climate);
+  const other = placeVegetation(SEED + 1, 0, 0, FOREST.heights, FOREST.normals, FOREST.climate, gen.shape.regions);
   let same = other.count === v.count;
   for (let i = 0; same && i < v.instances.length; i++) same = other.instances[i] === v.instances[i];
   assert(!same, 'a different seed placed identical vegetation');

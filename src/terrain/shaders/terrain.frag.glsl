@@ -32,12 +32,6 @@ void writeColor(vec3 c) {
   #include <colorspace_fragment>
 }
 
-// A layer's colour from its premultiplied blend (rgb x amount, amount);
-// where no biome uses the layer, the fallback colour.
-vec3 layerColor(vec4 p, vec3 fallback) {
-  return (p.rgb + fallback * 0.02) / (p.a + 0.02);
-}
-
 // Mesa strata: colour bands cycling with height (in band units), fading to
 // their average where a pixel spans more than about one band.
 vec3 mesaBands(float h, float bandStep) {

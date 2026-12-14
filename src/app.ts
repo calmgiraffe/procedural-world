@@ -17,9 +17,8 @@ import { ChunkMesh, type TerrainChunk } from './terrain/terrainChunk.ts';
 import { DETAIL_SIZE, generateDetailTextures } from './terrain/detailTextures.ts';
 import { TerrainShape } from './terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from './terrain/spawn.ts';
-import { BIOME_COUNT, BIOME_LABELS, BIOMES, biomeWeights, dominantBiome, type BiomeName } from './biomes/legacyBiomes.ts';
-import { findBiome, findBiomeBorder, parseBiomeGroup } from './biomes/search.ts';
-import { BIOMES as REGION_MAP_BIOMES, BIOME_COUNT as REGION_MAP_BIOME_COUNT } from './biomes/biomes.ts';
+import { findBiome, findBiomeBorder, findMeadow, parseBiomeGroup } from './biomes/search.ts';
+import { BIOME_COUNT, BIOME_LABELS, BIOMES, dominantBiome, type BiomeName } from './biomes/biomes.ts';
 import type { BiomeRegions } from './biomes/regions.ts';
 import { Environment } from './sky/environment.ts';
 import { Water, WATER_LAYER } from './water/water.ts';
@@ -60,7 +59,7 @@ export class App {
   /** Linear HDR render target + tone-mapping pass (null: draw straight to the canvas). */
   private readonly hdr: HdrPipeline | null;
   private shape: TerrainShape;
-  /** The new biome region map (Stage A). The HUD and shaders still use the legacy biomes until A3/A4. */
+  /** The biome region map (with the overlays: the biome set the HUD, fog and vegetation use). */
   private regions: BiomeRegions;
   private spawn: SpawnPoint;
   private readonly view: ViewState = { x: 0, y: 0, z: 0, dirX: 0, dirZ: -1 };
@@ -82,7 +81,7 @@ export class App {
   private frameMsAvg = 16.7;
   private readonly samples: FrameSample[] = [];
   private readonly biomeScratch = new Float64Array(BIOME_COUNT);
-  private readonly biomeMapScratch = new Float64Array(REGION_MAP_BIOME_COUNT);
+  private readonly fogBiomeScratch = new Float64Array(BIOME_COUNT);
   private biomeLabel = '-';
   private biomeCheckedAt = -1;
   private initialLoadDone = false;
@@ -256,6 +255,7 @@ export class App {
     // Sky LUT, light and exposure for this frame.
     this.env.time.fastForward = this.input.isDown('KeyT');
     this.env.update(dt, r, pp.y);
+    this.env.updateBiomeFog(this.biomeWeightsAt(pp.x, pp.z, this.fogBiomeScratch), dt);
     r.toneMappingExposure = this.env.exposure;
     // Mirror pass (reuses last frame's shadow maps), then the main view.
     this.env.setUnderwater(false);
@@ -299,23 +299,17 @@ export class App {
     this.pendingGroundSnap = null;
   }
 
-  /** Biome under a world position, from the same weights the terrain shader uses. */
+  /** Name of the dominant biome under a world position (HUD). */
   private biomeAt(x: number, z: number): string {
-    const h = this.groundHeight(x, z);
-    const gx = (this.groundHeight(x + 2, z) - this.groundHeight(x - 2, z)) / 4;
-    const gz = (this.groundHeight(x, z + 2) - this.groundHeight(x, z - 2)) / 4;
-    const slope = 1 - 1 / Math.sqrt(1 + gx * gx + gz * gz);
-    const c = this.shape.climateAt(x, z);
-    const k = dominantBiome(biomeWeights(c.temp, c.moisture, c.forest, h, slope, this.biomeScratch));
-    return BIOME_LABELS[BIOMES[k]];
+    return BIOME_LABELS[BIOMES[dominantBiome(this.biomeWeightsAt(x, z))]];
   }
 
   /**
-   * Weights of the new biome set (sum 1) at a world position, from the
-   * region map plus the ocean, coast and alpine overlays at the loaded
-   * ground height and slope. For audio and (from A4) the HUD.
+   * Biome weights (BIOME_COUNT, sum 1) at a world position: the region map
+   * plus the ocean, coast and alpine overlays at the loaded ground height
+   * and slope. For the HUD, the fog and (later) audio.
    */
-  biomeWeightsAt(x: number, z: number, out: Float64Array = this.biomeMapScratch): Float64Array {
+  biomeWeightsAt(x: number, z: number, out: Float64Array = this.biomeScratch): Float64Array {
     const h = this.groundHeight(x, z);
     const gx = (this.groundHeight(x + 2, z) - this.groundHeight(x - 2, z)) / 4;
     const gz = (this.groundHeight(x, z + 2) - this.groundHeight(x, z - 2)) / 4;
@@ -348,6 +342,7 @@ export class App {
     this.regions = this.shape.regions;
     this.spawn = findSpawn(this.shape, this.regions);
     this.chunks.setSeed(seed);
+    this.env.biomeFog.snap();
     this.player.position.set(this.spawn.x, 0, this.spawn.z);
     this.player.stop();
     this.snapToGround(this.spawn.x, this.spawn.z, this.player.mode === 'walk' ? EYE_HEIGHT : 60);
@@ -405,6 +400,7 @@ export class App {
     this.player.yaw = pose.yaw * DEG;
     this.player.pitch = pose.pitch * DEG;
     this.player.stop();
+    this.env.biomeFog.snap();
   }
 
   private installDebugApi(): void {
@@ -434,10 +430,11 @@ export class App {
         if (!ga || (b !== null && !gb)) return null;
         return findBiomeBorder(this.shape, ga, gb, this.spawn.x, this.spawn.z, minEach);
       },
+      findMeadow: () => findMeadow(this.shape, this.spawn.x, this.spawn.z),
       biomeWeightsAt: (x, z) => {
         const w = this.biomeWeightsAt(x, z);
         const out: Record<string, number> = {};
-        REGION_MAP_BIOMES.forEach((name, k) => {
+        BIOMES.forEach((name, k) => {
           out[name] = w[k];
         });
         return out;

@@ -116,8 +116,8 @@ void main() {
 #ifndef DEPTH_ONLY
   vec3 worldNormal = normalize(n);
   vec3 tint = mix(uTintA[species], uTintB[species], iParams.z);
-  // Leaves and rocks take the full instance tint; bark only a hint of it.
-  float tintAmount = (col.a > 0.5 || species == SP_ROCK) ? 1.0 : 0.25;
+  // Leaves, rocks and dead wood take the full instance tint; bark only a hint of it.
+  float tintAmount = (col.a > 0.5 || species == SP_ROCK || species == SP_DEAD) ? 1.0 : 0.25;
   vColor = col.rgb * mix(vec3(1.0), tint, tintAmount);
   vFoliage = col.a;
   vNormal = worldNormal;

@@ -19,7 +19,7 @@ When something fails:
 - **Plan conflicts:** if a step can only pass by changing the plan, I stop and ask.
 
 ## Status
-- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · ✅ A3 materials and shaders · A4 vegetation, grass, fog and HUD
+- [x] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · ✅ A3 materials and shaders · ✅ A4 vegetation, grass, fog and HUD
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
@@ -246,6 +246,55 @@ _(Each step adds what was decided or changed, with the date.)_
     | flight | 11.7 | 12.4 |
 
     The one clean run (right after a pause) was within every limit; the throttled run 2 exceeded hover (13.4) and flight (13.2). Under equal load, A3 vs HEAD measured about +3–4% at hover and coast and +10–14% at ground and flight. That was before the zero-weight group skip, which was not measured. You decided not to pursue it further. Recheck at A4, where the same limit applies, from a cool machine.
+- **2026-12-14, A4 done: vegetation, grass, fog and HUD. Stage A is complete.**
+  - **Legacy biomes removed.** `legacyBiomes.ts` is deleted, and nothing reads the old climate-threshold biomes. README's biome, vegetation and grass sections are rewritten.
+  - **Vegetation** (`species.ts`, `placement.ts`):
+    - Each species has odds per biome (`SPECIES_ODDS`). At a candidate, they are multiplied by the biome weights there, then lowered by site factors (slope, height, stream beds, clearings), which only ever reduce them. The weights come from `regionWeightsAt` at the exact world position plus the overlays from the drawn height and slope.
+    - Tree odds are each biome's `canopyDensity` split by a per-biome mix of conifer, broadleaf and jungle. Near trees therefore match the canopy the terrain draws past the trees' range (test: tree odds equal canopy density for every biome).
+    - New species:
+      - jungle tree: 20 m, buttress roots, flat crown, with a distant model; rainforest
+      - dead tree: bleached by tint; desert, mesa and tundra; drawn to 650 m, no distant model
+      - reeds with cattails: marsh, from −0.6 to 1.6 m high; drawn to 200 m
+    - Jungle and dead trees block walking.
+    - Placement now takes 1.6 ms per chunk (was 0.5) out of about 79 ms of generation, single-threaded.
+  - **Grass:**
+    - The window also carries the region weights, interpolated bilinearly from the chunks' 8 m texels, like the terrain's filtered lookup.
+    - Blade density and height are per biome (`bladeDensity` and `bladeHeight` in `BIOME_MATERIALS`, blended in GLSL by `grassParams`). Blade colour is the terrain's grass layer. There are no blades under the alpine snow line.
+  - **Fog:**
+    - `BIOME_ATMOSPHERE` gives each biome a haze tint and a density scale. Marsh is 2.4× and rainforest 1.9×; desert is 0.75× and warm; alpine is 0.7×.
+    - `sky/biomeAtmosphere.ts` blends them by the weights under the camera every frame and eases with `easeStep`. That step is exact for a target moving linearly within a frame.
+    - The tint reaches the fog colour, the sky dome near the horizon and the water's sky-only reflection through `hazeTint()` in `world.glsl`, so fogged terrain still fades into the sky.
+    - Teleports and seed changes snap the fog to the new spot instead of easing.
+  - **Deviation in the fog check:**
+    - The 30 vs 144 fps check uses a camera crossing three borders in 0.4–0.6 s each (a continuous target): the largest difference is 0.06%.
+    - A target that jumps within a single frame differs by up to 1.3–1.6% between the two rates. That is inherent: the alternative, which holds the target for the whole frame, makes jumps exact but border crossings differ by 1.26%. Only teleports make jumps, and they snap.
+  - **HUD and search:**
+    - The HUD label is the dominant biome of the new weights.
+    - `findBiome` takes the new names. Alpine returns the highest point found; marsh returns a point on its flat (≤ 1.5 m), not on the bank.
+  - **Fixed coordinates replaced:**
+    - New `findMeadow` (debug API `findMeadow()`): flat grassland with deciduous forest 50–160 m away, and a yaw facing the wood. For seed 12345 it is (144, −144), with the wood toward yaw 112.5.
+    - It replaces (14, 836) in the perf `ground` phase, the walktest (which walks away from the wood) and the `meadow`, `meadow-backlit` and `walk` presets.
+    - The walktest's steep-slope check now flies to the alpine spot before searching. It had relied on that ground already being loaded from the old meadow.
+  - **Tests** (3 seeds):
+    - About 3,900 plants per seed in 9 sample chunks (marsh, rainforest, desert, mesa, tundra, taiga, deciduous, grassland, alpine): none is placed where its species' odds are 0.
+    - Each sample chunk holds its expected species: reeds 242–482 in marsh, jungle trees 530–653 in rainforest, and dead trees 8–29 in each of desert, mesa and tundra.
+    - Fog reaches 95% of a step in 2.033 / 2.017 / 2.007 s at 30 / 60 / 144 fps.
+    - The vertex-budget test covers the new models.
+  - **Walktest:** at a marsh found by search, the HUD shows "Marsh" and `biomeWeightsAt` returns the new names with marsh on top (0.86). All other checks pass.
+  - **Screenshots** (1024x576): `border-taiga-tundra`, `border-grassland-deciduous`, `border-marsh`, `border-rainforest`, `walk-rainforest`, `walk-marsh` and `walk-taiga` are new; `border-desert-mesa` and `alpine-treeline` are reused. All 33 presets ran once with no console errors; legacy names in presets are mapped (beach → coast, forest → deciduous, snowyPeaks → alpine).
+  - **Known look:** marsh pools draw as white foam patches. The sea-level water shader sees a very shallow depth there. This is left for B3, where marsh pools get the calm flag.
+  - **Perf without vsync** (one run, `--unthrottled --seconds=10`); every phase is within its limit:
+
+    | Phase | p50 (ms) | Limit |
+    |---|---|---|
+    | hover | 12.3 | 13.1 |
+    | coast | 9.2 | 10.2 |
+    | ground (meadow found by search) | 11.2 | 14.1 |
+    | jungle (new) | 12.3 | 14.1 |
+    | flight | 12.0 | 12.4 |
+
+    Workers averaged 156 ms per chunk during the flight; no long tasks; no shader compiles mid-game.
+  - Committed at your request before `npm run verify` was run; shadow flicker reported right after, to be fixed next.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

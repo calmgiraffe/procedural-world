@@ -82,7 +82,8 @@ void main() {
     refl = texture2D(uReflection, ruv).rgb;
   } else {
     vec3 R = reflect(-V, N);
-    refl = skyRadiance(normalize(vec3(R.x, abs(R.y), R.z)));
+    vec3 skyDir = normalize(vec3(R.x, abs(R.y), R.z));
+    refl = skyRadiance(skyDir) * hazeTint(skyDir);
   }
 
   float shadow = 1.0;

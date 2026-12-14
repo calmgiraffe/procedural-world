@@ -3,8 +3,9 @@
  * out) drawn as instanced triangles with no per-blade data; see
  * grass.vert.glsl. The CPU side only keeps a small terrain window (heights,
  * normals and climate copied from the loaded chunks, on the chunks' own 2 m
- * grid) centred near the camera, and tells each ring which world cells it
- * covers.
+ * grid, plus the region biome weights interpolated there from the chunks'
+ * 8 m textures) centred near the camera, and tells each ring which world
+ * cells it covers.
  */
 import {
   BufferAttribute,
@@ -27,8 +28,8 @@ import {
   type IUniform,
   type Vector3,
 } from 'three';
-import { CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../config.ts';
-import { biomeGlsl } from '../biomes/legacyBiomes.ts';
+import { BIOME_TEX_SIZE, BIOME_TEX_SPACING, CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../config.ts';
+import { biomeGlsl } from '../biomes/biomes.ts';
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { TEMP_MAX, TEMP_MIN } from '../terrain/heightfield.ts';
@@ -95,9 +96,14 @@ export class Grass {
   private readonly heights = new Float32Array(WINDOW_SAMPLES * WINDOW_SAMPLES);
   private readonly normals = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
   private readonly climate = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
+  /** Region biome weights 0-3 and 4-7 (as ChunkData.biome), bilinear from the chunks' 8 m texels. */
+  private readonly biomeA = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
+  private readonly biomeB = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
   private readonly heightTex: DataTexture;
   private readonly normalTex: DataTexture;
   private readonly climateTex: DataTexture;
+  private readonly biomeATex: DataTexture;
+  private readonly biomeBTex: DataTexture;
   private readonly rings: Ring[] = [];
   /** World x/z of the window centre (NaN: not filled yet). */
   private centreX = Number.NaN;
@@ -111,7 +117,9 @@ export class Grass {
     this.heightTex.internalFormat = 'R32F';
     this.normalTex = new DataTexture(this.normals, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
     this.climateTex = new DataTexture(this.climate, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
-    for (const t of [this.heightTex, this.normalTex, this.climateTex]) {
+    this.biomeATex = new DataTexture(this.biomeA, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
+    this.biomeBTex = new DataTexture(this.biomeB, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
+    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex]) {
       t.minFilter = NearestFilter;
       t.magFilter = NearestFilter;
       t.generateMipmaps = false;
@@ -122,6 +130,8 @@ export class Grass {
       uGrassHeight: { value: this.heightTex },
       uGrassNormal: { value: this.normalTex },
       uGrassClimate: { value: this.climateTex },
+      uGrassBiomeA: { value: this.biomeATex },
+      uGrassBiomeB: { value: this.biomeBTex },
       uDetail: detail,
       uViewPos: { value: viewPos },
       uWind: { value: new Vector2(0.8, 0.6) },
@@ -197,7 +207,10 @@ export class Grass {
     }
   }
 
-  /** Copies heights, normals and climate of the loaded chunks into the window around (cx, cz). */
+  /**
+   * Copies heights, normals and climate of the loaded chunks into the window
+   * around (cx, cz), and interpolates their region biome weights there.
+   */
   private fill(cx: number, cz: number, chunkAt: (x: number, z: number) => TerrainChunk | undefined): void {
     this.centreX = cx;
     this.centreZ = cz;
@@ -225,11 +238,30 @@ export class Grass {
           this.normals[k * 4 + c] = d.normals[sk * 4 + c];
           this.climate[k * 4 + c] = d.climate[sk * 4 + c];
         }
+        // Bilinear between the 8 m biome texels, as the terrain's filtered lookup.
+        const bu = (si * CELL_SIZE) / BIOME_TEX_SPACING;
+        const bv = (sj * CELL_SIZE) / BIOME_TEX_SPACING;
+        const bi = Math.min(Math.floor(bu), BIOME_TEX_SIZE - 2);
+        const bj = Math.min(Math.floor(bv), BIOME_TEX_SIZE - 2);
+        const fx = bu - bi;
+        const fz = bv - bj;
+        const o00 = (bj * BIOME_TEX_SIZE + bi) * 4;
+        const o10 = o00 + 4;
+        const o01 = o00 + BIOME_TEX_SIZE * 4;
+        const o11 = o01 + 4;
+        const second = BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4;
+        const bt = d.biome;
+        for (let c = 0; c < 4; c++) {
+          for (let half = 0; half < 2; half++) {
+            const b0 = half * second + c;
+            const top = bt[b0 + o00] + (bt[b0 + o10] - bt[b0 + o00]) * fx;
+            const bottom = bt[b0 + o01] + (bt[b0 + o11] - bt[b0 + o01]) * fx;
+            (half === 0 ? this.biomeA : this.biomeB)[k * 4 + c] = Math.round(top + (bottom - top) * fz);
+          }
+        }
       }
     }
-    this.heightTex.needsUpdate = true;
-    this.normalTex.needsUpdate = true;
-    this.climateTex.needsUpdate = true;
+    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex]) t.needsUpdate = true;
     for (const r of this.rings) {
       r.mesh.position.set(x0, 0, z0);
       r.mesh.updateMatrix();

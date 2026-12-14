@@ -32,7 +32,7 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - Anything that changes terrain after erosion (planned rivers, roads, town pads) must be a deterministic per-sample function of world position.
   - It must also be applied to the padded margin.
   - The seam tests in `tests/terrain.test.ts` enforce this.
-- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/` and `vegetation/{placement,species,models}.ts`. They run in workers and in Node tests.
+- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/`, `sky/biomeAtmosphere.ts` and `vegetation/{placement,species,models}.ts`. They run in workers and in Node tests.
 - **Floating origin:** render space is world minus an origin that is a multiple of 1024 m; y is never shifted. Textures tile at sizes that divide 1024 m.
 - **Performance:** 60 FPS at 1440p on an M-series Mac. No per-frame allocations in hot paths. Every shader program is compiled at start-up (`App.warmUpShaders`); the perf gate fails if a program compiles mid-game.
 
@@ -43,15 +43,15 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - `workerPool` / `chunk.worker`, `chunkManager` (loading, LOD, upload budget)
   - `lodGrids` + `shaders/displace.glsl`, `terrainMaterial` + `shaders/terrain.frag.glsl`
 - `src/biomes/`:
-  - `regions.ts`: the Stage A region map (temperature poles, Voronoi cells, Whittaker table, blending)
-  - `biomes.ts`: the new biome set and its per-sample overlays (`composeBiomeWeights`)
-  - `legacyBiomes.ts`: the old climate-threshold biomes. One table produces both the CPU version and the GLSL (`biomeGlsl`). Shaders, vegetation and the HUD use it until A3/A4 replace it.
+  - `regions.ts`: the region map (temperature poles, Voronoi cells, Whittaker table, blending)
+  - `biomes.ts`: the biome set, its per-sample overlays (`composeBiomeWeights`), material, grass and fog tables, and their GLSL (`biomeGlsl`)
+  - `search.ts`: `findBiome`, `findBiomeBorder`, `findMeadow` (debug API and scripts)
 - `src/vegetation/`:
-  - placement (runs in workers), species, models
+  - placement (runs in workers), species (with odds per biome), models
   - `vegetation.ts`: instanced drawing; the simplified and distant models are read from a texture by vertex index
   - `grass.ts`
 - `src/water/`: sea-level plane, depth atlas, planar reflection
-- `src/sky/`: atmosphere lookup table, sun and moon, shadows, fog uniforms (`shaders/world.glsl`)
+- `src/sky/`: atmosphere lookup table, sun and moon, shadows, fog uniforms (`shaders/world.glsl`), biome fog easing (`biomeAtmosphere.ts`)
 - `src/render/hdrPipeline.ts`: half-float MSAA target and tone mapping
 - `src/player/`: fly and walk controllers; `WalkWorld` is the collision interface
 - `scripts/`: Playwright shots, perf, walktest, verify. `tests/`: Node tests (no framework).

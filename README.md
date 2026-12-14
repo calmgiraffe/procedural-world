@@ -1,6 +1,6 @@
 # Procedural World
 
-An infinite, seeded 3D landscape that runs in the browser. It has continents, eroded mountain ranges, beaches, forests, deserts, tundra and snowy peaks, plus animated water, a day/night sky, vegetation and grass. You can fly over it or walk on it.
+An infinite, seeded 3D landscape that runs in the browser. It has continents, eroded mountain ranges and eleven biomes, from rainforest and marsh to mesas and snowy peaks, plus animated water, a day/night sky, vegetation and grass. You can fly over it or walk on it.
 
 It is written in TypeScript. Three.js only draws. All noise, terrain, erosion, biome, vegetation and physics code is written from scratch in this repository, and there are no other runtime dependencies.
 
@@ -124,13 +124,31 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 - **Floating origin:** render space is re-centred once the camera drifts 4 km, so float32 precision holds anywhere in the infinite world.
 - **Tests:** `npm test` checks that shared borders and corners are bit-identical, that generation is deterministic, and that the erosion margin is sufficient.
 
-### 5. Biomes (`src/biomes/biomes.ts`)
+### 5. Biomes (`src/biomes/regions.ts`, `biomes.ts`)
 
-- **Climate:** each point has a sea-level temperature, which drops with altitude, and a moisture value, which is higher near coasts.
-- **Weights:** smooth, normalised weights come from temperature, moisture, height and slope, for ocean, beach, grassland, forest, desert, tundra and snowy peaks. Biome borders therefore blend.
-- **One table, two uses:**
-  - The CPU uses it for the HUD readout, vegetation placement and biome search.
-  - It is also emitted as GLSL, so the terrain shader, the grass and the HUD always agree.
+- **Region map:** the land is divided into jittered Voronoi cells about 300 m across, looked up through a domain warp so borders are organic. Each cell gets one of 8 *region biomes* from a Whittaker-style table, using the temperature and moisture at its site and the site's height:
+
+  | Temperature | Biomes |
+  |---|---|
+  | cold | tundra (dry), taiga (wet) |
+  | temperate | grassland, deciduous forest, marsh (wet and low) |
+  | hot | desert, mesa (dry and high), rainforest (wet) |
+
+- **Temperature** comes from a lattice of warm and cold poles and changes by at most 4.2 °C per km. Neighbouring cells therefore never jump from hot to cold. The spawn is always temperate.
+- **Overlays:** three biomes are computed per sample from height, slope and the temperature at altitude:
+  - ocean below sea level (marsh pools excepted)
+  - coast along the shore: beaches where it is gentle, taller where it is steep
+  - alpine above a treeline that depends on temperature
+- **Weights:** they are smooth, ≥ 0 and sum to 1. Borders blend over about 75 m.
+- **Shape:** biomes change the terrain itself:
+  - grassland: gentler hills
+  - tundra: flatter
+  - alpine: sharper ridges
+  - desert: dunes
+  - mesa: terraced plateaus
+  - marsh: flats with pools
+- **One table, every use:** each chunk carries the region weights as two 8 m textures, and the overlays are emitted as GLSL from the same constants. The terrain shader, the grass, vegetation placement, the HUD and the fog all agree.
+- **Fog:** each biome has a haze tint and a fog density. Both are blended under the camera and eased over about 2 s.
 
 ### 6. Level of detail (`lodGrids.ts`, `displace.glsl`)
 
@@ -144,7 +162,8 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 ### 7. Terrain shading (`terrain.frag.glsl`)
 
 - **Materials:**
-  - grass, dirt, sand and snow are chosen by biome weights, slope, height and the flow mask
+  - grass, dirt, sand and snow come from a per-biome material table (colours and amounts), blended by the biome weights, slope, height and the flow mask
+  - special cases: mesa rock is banded by height, marsh ground is dark and wet near the water, and alpine ground is capped by snow
   - transitions are height-blended, so grass tufts poke through sand and snow settles in rock cracks
   - steep ground and cliffs get triplanar rock at two scales
 - **Detail textures:** generated procedurally in a worker at start-up into a mipmapped texture array.
@@ -163,7 +182,7 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 - **Shadows:**
   - the sun casts shadows through two cascades fitted to the view, about 900 m
   - after sunset the moon takes over as the light, with a hand-over in the dark gap
-- **Fog:** height fog takes its colour from the same sky table in the view direction, so distant terrain fades into the sky at the horizon.
+- **Fog:** height fog takes its colour from the same sky table in the view direction, so distant terrain fades into the sky at the horizon. The biome under the camera sets its density and a tint on the haze near the horizon (sky and fog alike), eased over about 2 s.
 - **Rendering:** the scene is drawn into a half-float 4× MSAA target and tone-mapped (ACES). Exposure rises at night.
 
 ### 9. Water (`src/water`)
@@ -179,16 +198,20 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 **Placement** runs in the workers (`placement.ts`):
 - Candidates sit on world-aligned jittered grids: trees at 6.4 m, undergrowth at 8 m, rocks at 16 m.
 - Each candidate is decided by the one chunk that contains its cell, from a hash of seed, layer and cell. Placement is deterministic and chunks never disagree.
-- The odds follow the shared biome weights plus slope, height and stream beds:
+- Each species has odds per biome (`species.ts`). At a candidate they are multiplied by the biome weights there, then lowered by slope, height, stream beds and clearings. A species therefore never grows where none of its biomes has weight.
+- Tree odds follow each biome's canopy density, which is also what the terrain shows past the trees' draw distance:
 
   | Species | Where |
   |---|---|
-  | conifers | cold areas and the tree line |
-  | broadleaf trees | warm forests |
-  | palms | warm beaches |
-  | cacti | deserts |
-  | bushes | most land; tinted from lush to dry scrub |
-  | rocks | slopes, deserts, tundra |
+  | conifers | taiga, tundra, the tree line, a few in deciduous woods and on mesas |
+  | broadleaf trees | deciduous forest, grassland, marsh hummocks |
+  | jungle trees | rainforest: tall trunks on buttress roots, broad flat crowns |
+  | palms | hot coasts, rainforest edges |
+  | cacti | desert, mesa |
+  | dead trees | desert, mesa, tundra, bleached by the sun |
+  | reeds and cattails | marsh, from the shallows to low wet ground |
+  | bushes | most land, densest in rainforest; tinted from lush to dry scrub |
+  | rocks | everywhere, more on slopes, tundra, alpine, desert and mesa |
 
 **Models** (`models.ts`):
 - Each species is a procedural low-poly model with vertex colours, in three levels of detail: full, simplified, and distant (trees only).
@@ -203,7 +226,7 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 **Grass** (`grass.ts`):
 - Two rings of blades follow the camera out to about 60 m.
 - They are drawn with no per-blade data: each blade's place, height, lean and facing come from a hash of its world cell.
-- Height, slope and climate are read from a small window of terrain data around you. Density and colour follow the same biome colours as the ground.
+- Height, slope, climate and biome weights are read from a small window of terrain data around you. Density, blade height and colour come from the same biome material table as the ground: tall in grassland and marsh, short in tundra and alpine, sparse in desert, none under snow.
 - Grass is drawn only in the main view, not in the water reflection.
 
 ### 11. Walking (`src/player/walkController.ts`)
@@ -212,7 +235,7 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 - **Speeds:** 4.5 m/s walking, 9.5 m/s running.
 - **Slopes:** ground steeper than 45° can't be climbed, and you slide off it.
 - **Water:** you wade more slowly in shallow water and float at the surface in deep water, where Shift dives.
-- **Obstacles:** tree trunks, cacti and large boulders block you.
+- **Obstacles:** tree trunks (including dead and jungle trees), cacti and large boulders block you.
 
 ## Project layout
 
@@ -223,7 +246,7 @@ src/
   core/          renderer, input, URL parameters, seeded hashing and random numbers
   noise/         simplex, fBm / ridged / damped fBm, tileable noise
   terrain/       heightfield, erosion, chunk generation, workers, chunk manager, LOD, terrain shaders
-  biomes/        climate thresholds and biome weights (TypeScript and GLSL), biome search
+  biomes/        region map, biome weights and materials (TypeScript and GLSL), biome search
   vegetation/    placement, models, instanced drawing, grass
   water/         water surface, depth atlas, planar reflection
   sky/           atmosphere model, time of day, sun and moon, sky dome

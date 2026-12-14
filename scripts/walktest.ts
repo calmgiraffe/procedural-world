@@ -5,8 +5,9 @@
  *
  * Ground contact and eye height, walking and sprinting speed, the jump arc,
  * sliding off slopes too steep to stand on, tree trunks blocking the way,
- * floating and diving in deep water, and the G toggle. Exits non-zero if
- * any check fails or the page logs errors.
+ * floating and diving in deep water, the biome the HUD reports in a marsh,
+ * and the G toggle. Exits non-zero if any check fails or the page logs
+ * errors.
  */
 import type { Page } from 'playwright';
 import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld } from './browser.ts';
@@ -14,8 +15,6 @@ import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchCo
 const EYE = 1.7;
 const GRAVITY = 22;
 const JUMP_SPEED = 7;
-/** A flat meadow for seed 12345 (open ground toward yaw 200). */
-const MEADOW = { x: 14, z: 836 };
 
 interface Sample {
   t: number;
@@ -135,8 +134,15 @@ async function main(): Promise<void> {
     await waitReady(page);
     console.log(`[walk] seed ${seed}`);
 
+    // A flat meadow by a wood (found by search); walks go away from the wood, over open ground.
+    const meadow = await withWorld(page, (api) => api.findMeadow(), null);
+    if (!meadow) throw new Error('no meadow found');
+    const MEADOW = { x: meadow.x, z: meadow.z };
+    const openYaw = meadow.yaw + 180;
+    console.log(`[walk] meadow at (${meadow.x}, ${meadow.z}), wood toward yaw ${meadow.yaw}`);
+
     // --- standing on flat ground ---
-    await place(page, MEADOW.x, MEADOW.z, 200);
+    await place(page, MEADOW.x, MEADOW.z, openYaw);
     const idle = await record(page, 400);
     const last = idle[idle.length - 1];
     check(idle.every((s) => s.grounded), 'stands on the ground', `grounded in ${idle.filter((s) => s.grounded).length}/${idle.length} frames`);
@@ -159,7 +165,7 @@ async function main(): Promise<void> {
     // --- jump arc ---
     // The first sample can already be a frame into the jump, so heights are
     // measured from the standing eye height, and the arc is fitted.
-    await place(page, MEADOW.x, MEADOW.z, 200);
+    await place(page, MEADOW.x, MEADOW.z, openYaw);
     const jump = await record(page, 1300, ['Space'], 60);
     const stand = jump[0].ground + EYE;
     const air = jump.filter((s) => !s.grounded && s.y > stand + 1e-3);
@@ -197,8 +203,18 @@ async function main(): Promise<void> {
     }
 
     // --- too steep to stand on: slides down ---
+    const peak = await withWorld(page, (api) => api.findBiome('alpine'), null);
+    if (peak) {
+      // Fly there first so the ground around it is loaded.
+      await withWorld(page, (api, p) => {
+        api.setMode('fly');
+        api.setCamera({ x: p.x, z: p.z, aboveGround: 80, yaw: 0, pitch: -20 });
+      }, peak);
+      await waitFrames(page, 3);
+      await waitSettled(page);
+    }
     const steep = await withWorld(page, (api) => {
-      const c = api.findBiome('snowyPeaks');
+      const c = api.findBiome('alpine');
       if (!c) return null;
       for (let r = 0; r < 600; r += 6) {
         for (let a = 0; a < 24; a++) {
@@ -266,6 +282,22 @@ async function main(): Promise<void> {
       check(Math.abs(rise[rise.length - 1].y - 0.3) < 0.2, 'comes back up', `eye ${rise[rise.length - 1].y.toFixed(2)} m`);
     } else {
       check(false, 'floats at the surface', 'no deep water found');
+    }
+
+    // --- the HUD and biomeWeightsAt use the biome set: a marsh ---
+    const marsh = await withWorld(page, (api) => api.findBiome('marsh'), null);
+    if (marsh) {
+      await place(page, marsh.x, marsh.z, 0);
+      await waitFrames(page, 30);
+      const label = await withWorld(page, (api, p) => {
+        const w = api.biomeWeightsAt(p.x, p.z);
+        const top = Object.entries(w).sort((a, b) => b[1] - a[1])[0];
+        return { hud: api.stats().biome, top: top[0], weight: top[1], keys: Object.keys(w).join(',') };
+      }, marsh);
+      check(label.hud === 'Marsh', 'HUD names the biome (marsh)', `HUD "${label.hud}" at (${marsh.x}, ${marsh.z})`);
+      check(label.top === 'marsh' && label.weight > 0.5, 'biomeWeightsAt reports the biome set (marsh)', `top ${label.top} ${label.weight.toFixed(2)}; keys ${label.keys}`);
+    } else {
+      check(false, 'HUD names the biome (marsh)', 'no marsh found');
     }
 
     // --- G toggles fly / walk ---

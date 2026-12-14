@@ -13,7 +13,7 @@
  * top of the crown).
  */
 import { Rng } from '../core/rng.ts';
-import { SP_BROADLEAF, SP_BUSH, SP_CACTUS, SP_CONIFER, SP_PALM, SP_ROCK, SPECIES_COUNT } from './species.ts';
+import { SP_BROADLEAF, SP_BUSH, SP_CACTUS, SP_CONIFER, SP_DEAD, SP_JUNGLE, SP_PALM, SP_REEDS, SP_ROCK, SPECIES_COUNT } from './species.ts';
 
 export const SIMPLE_VERTS = 48;
 export const DISTANT_VERTS = 18;
@@ -370,11 +370,23 @@ const BUSH_DARK: V3 = [0.035, 0.07, 0.022];
 const BUSH: V3 = [0.07, 0.13, 0.038];
 const ROCK_DARK: V3 = [0.13, 0.125, 0.115];
 const ROCK: V3 = [0.24, 0.23, 0.215];
+const JUNGLE_BARK: V3 = [0.13, 0.115, 0.085];
+const JUNGLE_BARK_DARK: V3 = [0.07, 0.06, 0.045];
+const JUNGLE_LEAVES_DARK: V3 = [0.02, 0.06, 0.018];
+const JUNGLE_LEAVES: V3 = [0.05, 0.13, 0.035];
+const DEAD_WOOD: V3 = [0.12, 0.105, 0.09];
+const DEAD_WOOD_DARK: V3 = [0.075, 0.065, 0.055];
+const REED: V3 = [0.035, 0.075, 0.022];
+const REED_TIP: V3 = [0.1, 0.13, 0.045];
+const CATTAIL: V3 = [0.09, 0.05, 0.025];
 
 const CONIFER_H = 12;
 const BROADLEAF_H = 10.5;
 const PALM_H = 9;
 const CACTUS_H = 4.6;
+const JUNGLE_H = 20;
+const DEAD_H = 7.5;
+const REEDS_H = 2.2;
 
 function coniferDetail(rng: Rng): ModelData {
   const b = new ModelBuilder();
@@ -696,6 +708,202 @@ function rockSimple(rng: Rng): ModelData {
   return b.build(SIMPLE_VERTS);
 }
 
+// --- jungle tree: tall pale trunk on buttress roots, broad flat crown ---
+
+function jungleDetail(rng: Rng): ModelData {
+  const b = new ModelBuilder();
+  tube(b, {
+    path: [[0, -0.8, 0], [0, 4, 0], [0.15, 9, 0.1], [0.3, 14.2, 0.2]],
+    radii: [0.5, 0.36, 0.3, 0.22],
+    sides: 7,
+    colors: [JUNGLE_BARK_DARK, JUNGLE_BARK, JUNGLE_BARK, JUNGLE_BARK],
+    plantHeight: JUNGLE_H,
+    foliage: 0,
+  });
+  // Buttress roots: thin flared fins around the foot.
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2 + 0.4;
+    const d: V3 = [Math.cos(a), 0, Math.sin(a)];
+    const foot: V3 = [d[0] * 1.6, -0.4, d[2] * 1.6];
+    const top: V3 = [d[0] * 0.3, 2.6, d[2] * 0.3];
+    const root: V3 = [d[0] * 0.3, -0.4, d[2] * 0.3];
+    const n: V3 = [-d[2], 0, d[0]];
+    const v = (p: V3, nn: V3): Vtx => ({ p, n: nn, c: JUNGLE_BARK_DARK, w: 0 });
+    b.tri(v(root, n), v(foot, n), v(top, n), 0);
+    const m = scale3(n, -1);
+    b.tri(v(root, m), v(foot, m), v(top, m), 0);
+  }
+  // Limbs out to the crown.
+  tube(b, { path: [[0.2, 11.5, 0.1], [2.6, 14.4, 1.2]], radii: [0.17, 0.09], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
+  tube(b, { path: [[0.2, 12.2, 0.1], [-2.4, 14.8, -1.6]], radii: [0.16, 0.08], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
+  // A wide, flat-topped crown of a few flattened lobes.
+  const lobes: [V3, V3][] = [
+    [[0.3, 16.2, 0.2], [4.6, 1.8, 4.6]],
+    [[2.9, 15.2, 1.4], [2.8, 1.4, 2.8]],
+    [[-2.6, 15.5, -1.7], [2.9, 1.5, 2.9]],
+    [[-1.2, 15.0, 2.6], [2.5, 1.3, 2.5]],
+    [[0.8, 17.4, -0.5], [2.6, 1.3, 2.6]],
+  ];
+  for (const [c, r] of lobes) {
+    blob(b, { centre: c, radii: r, detail: 0, noise: 0.14, bottom: JUNGLE_LEAVES_DARK, top: JUNGLE_LEAVES, plantHeight: JUNGLE_H, foliage: 1, rng });
+  }
+  return b.build();
+}
+
+function jungleSimple(): ModelData {
+  const b = new ModelBuilder();
+  crown(b, 15.3, 5.0, 16.6, 4.4, 14.0, 18.4, 3, JUNGLE_LEAVES_DARK, JUNGLE_LEAVES, JUNGLE_H);
+  trunkCard(b, -0.6, 14.4, 0.5, 0.24, JUNGLE_BARK, JUNGLE_H);
+  return b.build(SIMPLE_VERTS);
+}
+
+function jungleDistant(): ModelData {
+  const b = new ModelBuilder();
+  bipyramid(b, [0.2, 15.6, 0.1], 5.2, 2.4, 2.4, 3, JUNGLE_LEAVES_DARK, JUNGLE_LEAVES, JUNGLE_H, 1);
+  return b.build(DISTANT_VERTS);
+}
+
+// --- dead tree: a bare, weathered trunk with a few broken limbs ---
+
+/** Branches of the dead tree: start height, direction (yaw), rise, length, base radius. */
+const DEAD_LIMBS: [number, number, number, number, number][] = [
+  [2.6, 0.3, 0.9, 2.6, 0.13],
+  [3.6, 2.4, 0.7, 2.2, 0.11],
+  [4.6, 4.3, 1.1, 2.0, 0.1],
+  [5.2, 1.4, 1.5, 1.6, 0.08],
+];
+
+function deadPath(segments: number): V3[] {
+  const path: V3[] = [];
+  for (let s = 0; s <= segments; s++) {
+    const t = s / segments;
+    path.push([0.35 * Math.sin(t * 2.2), -0.5 + 7.0 * t, 0.2 * t * t]);
+  }
+  return path;
+}
+
+function deadDetail(): ModelData {
+  const b = new ModelBuilder();
+  const path = deadPath(4);
+  tube(b, {
+    path,
+    radii: [0.3, 0.24, 0.18, 0.12, 0.05],
+    sides: 6,
+    colors: [DEAD_WOOD_DARK, DEAD_WOOD, DEAD_WOOD, DEAD_WOOD, DEAD_WOOD],
+    plantHeight: DEAD_H,
+    foliage: 0,
+  });
+  for (const [y, yaw, rise, len, r] of DEAD_LIMBS) {
+    const base: V3 = [0.35 * Math.sin(((y + 0.5) / 7) * 2.2), y, 0];
+    const d: V3 = norm([Math.cos(yaw), rise, Math.sin(yaw)]);
+    const mid: V3 = [base[0] + d[0] * len * 0.55, base[1] + d[1] * len * 0.55, base[2] + d[2] * len * 0.55];
+    // Limbs kink upward halfway.
+    const end: V3 = [mid[0] + d[0] * len * 0.4, mid[1] + d[1] * len * 0.45 + 0.35, mid[2] + d[2] * len * 0.4];
+    tube(b, { path: [base, mid, end], radii: [r, r * 0.6, r * 0.2], sides: 4, colors: [DEAD_WOOD, DEAD_WOOD, DEAD_WOOD], plantHeight: DEAD_H, foliage: 0 });
+  }
+  return b.build();
+}
+
+/** A flat strip from p0 to p1, widths w0 / w1 across `side`, facing both ways (4 triangles). */
+function strip(b: ModelBuilder, p0: V3, p1: V3, w0: number, w1: number, side: V3, col: V3, plantHeight: number, foliage: number): void {
+  const axis = norm(sub(p1, p0));
+  const n = norm(cross(axis, side));
+  for (const nn of [n, scale3(n, -1)]) {
+    const v = (p: V3): Vtx => ({ p, n: nn, c: col, w: windAt(p[1], plantHeight) });
+    const a = v([p0[0] - side[0] * w0, p0[1] - side[1] * w0, p0[2] - side[2] * w0]);
+    const bb = v([p0[0] + side[0] * w0, p0[1] + side[1] * w0, p0[2] + side[2] * w0]);
+    const c = v([p1[0] + side[0] * w1, p1[1] + side[1] * w1, p1[2] + side[2] * w1]);
+    const d = v([p1[0] - side[0] * w1, p1[1] - side[1] * w1, p1[2] - side[2] * w1]);
+    b.tri(a, bb, c, foliage);
+    b.tri(a, c, d, foliage);
+  }
+}
+
+function deadSimple(): ModelData {
+  const b = new ModelBuilder();
+  tube(b, { path: [[0, -0.5, 0], [0.3, 6.5, 0.2]], radii: [0.28, 0.06], sides: 3, colors: [DEAD_WOOD_DARK, DEAD_WOOD], plantHeight: DEAD_H, foliage: 0 });
+  for (const [y, yaw, rise, len] of [DEAD_LIMBS[0], DEAD_LIMBS[2]]) {
+    const d: V3 = norm([Math.cos(yaw), rise, Math.sin(yaw)]);
+    const base: V3 = [0.1, y, 0];
+    const end: V3 = [base[0] + d[0] * len, base[1] + d[1] * len + 0.3, base[2] + d[2] * len];
+    strip(b, base, end, 0.12, 0.03, norm([-d[2], 0, d[0]]), DEAD_WOOD, DEAD_H, 0);
+  }
+  return b.build(SIMPLE_VERTS);
+}
+
+// --- reeds: a clump of tall blades with a few cattail heads ---
+
+function reedsDetail(rng: Rng): ModelData {
+  const b = new ModelBuilder();
+  const blades = 16;
+  for (let k = 0; k < blades; k++) {
+    const a = (k / blades) * Math.PI * 2 + rng.next() * 0.4;
+    const out = 0.15 + rng.next() * 0.45;
+    const foot: V3 = [Math.cos(a) * out, -0.15, Math.sin(a) * out];
+    const h = 1.3 + rng.next() * 0.8;
+    const lean = 0.25 + rng.next() * 0.35;
+    const mid: V3 = [foot[0] + Math.cos(a) * lean * 0.35, foot[1] + h * 0.55, foot[2] + Math.sin(a) * lean * 0.35];
+    const tip: V3 = [foot[0] + Math.cos(a) * lean, foot[1] + h, foot[2] + Math.sin(a) * lean];
+    const side: V3 = [-Math.sin(a + 0.6), 0, Math.cos(a + 0.6)];
+    const n: V3 = norm(cross(sub(tip, foot), side));
+    const w0 = 0.035;
+    const w1 = 0.025;
+    const col0 = REED;
+    const col1 = lerp3(REED, REED_TIP, 0.55);
+    for (const nn of [n, scale3(n, -1)]) {
+      const v = (p: V3, c: V3): Vtx => ({ p, n: nn, c, w: windAt(p[1], REEDS_H) });
+      const f0 = v([foot[0] - side[0] * w0, foot[1], foot[2] - side[2] * w0], col0);
+      const f1 = v([foot[0] + side[0] * w0, foot[1], foot[2] + side[2] * w0], col0);
+      const m0 = v([mid[0] - side[0] * w1, mid[1], mid[2] - side[2] * w1], col1);
+      const m1 = v([mid[0] + side[0] * w1, mid[1], mid[2] + side[2] * w1], col1);
+      const t = v(tip, REED_TIP);
+      b.tri(f0, f1, m1, 1);
+      b.tri(f0, m1, m0, 1);
+      b.tri(m0, m1, t, 1);
+    }
+  }
+  // Cattails: a thin stem with a brown head.
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2 + 0.8;
+    const r = 0.12 + 0.12 * k;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const top = 1.75 + 0.12 * k;
+    tube(b, { path: [[x, -0.15, z], [x + 0.04, top - 0.35, z]], radii: [0.018, 0.012], sides: 3, colors: [REED, REED], plantHeight: REEDS_H, foliage: 1 });
+    tube(b, {
+      path: [[x + 0.04, top - 0.35, z], [x + 0.045, top, z]],
+      radii: [0.045, 0.045],
+      sides: 5,
+      colors: [CATTAIL, CATTAIL],
+      tip: [x + 0.05, top + 0.12, z],
+      tipColor: REED,
+      plantHeight: REEDS_H,
+      foliage: 0,
+    });
+  }
+  return b.build();
+}
+
+function reedsSimple(rng: Rng): ModelData {
+  const b = new ModelBuilder();
+  const blades = 8;
+  for (let k = 0; k < blades; k++) {
+    const a = (k / blades) * Math.PI * 2 + rng.next() * 0.5;
+    const out = 0.2 + rng.next() * 0.35;
+    const foot: V3 = [Math.cos(a) * out, -0.15, Math.sin(a) * out];
+    const h = 1.4 + rng.next() * 0.7;
+    const lean = 0.3 + rng.next() * 0.3;
+    const tip: V3 = [foot[0] + Math.cos(a) * lean, foot[1] + h, foot[2] + Math.sin(a) * lean];
+    const side: V3 = [-Math.sin(a + 0.6), 0, Math.cos(a + 0.6)];
+    const n: V3 = norm(cross(sub(tip, foot), side));
+    for (const nn of [n, scale3(n, -1)]) {
+      const v = (p: V3, c: V3): Vtx => ({ p, n: nn, c, w: windAt(p[1], REEDS_H) });
+      b.tri(v([foot[0] - side[0] * 0.07, foot[1], foot[2] - side[2] * 0.07], REED), v([foot[0] + side[0] * 0.07, foot[1], foot[2] + side[2] * 0.07], REED), v(tip, REED_TIP), 1);
+    }
+  }
+  return b.build(SIMPLE_VERTS);
+}
+
 /** Builds every species' models (deterministic: same models in every world). */
 export function buildModels(): SpeciesModels {
   const rng = new Rng(0x5eed);
@@ -716,5 +924,12 @@ export function buildModels(): SpeciesModels {
   simple[SP_BUSH] = bushSimple();
   detail[SP_ROCK] = rockDetail(rng);
   simple[SP_ROCK] = rockSimple(rng);
+  detail[SP_JUNGLE] = jungleDetail(rng);
+  simple[SP_JUNGLE] = jungleSimple();
+  distant[SP_JUNGLE] = jungleDistant();
+  detail[SP_DEAD] = deadDetail();
+  simple[SP_DEAD] = deadSimple();
+  detail[SP_REEDS] = reedsDetail(rng);
+  simple[SP_REEDS] = reedsSimple(rng);
   return { detail, simple, distant };
 }

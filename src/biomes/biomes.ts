@@ -187,9 +187,16 @@ export interface BiomeMaterial {
   rock: Rgb;
   /** Slope (1 − normal.y) around which rock takes over. */
   rockSlope: number;
-  /** Tree cover 0..1 as seen from afar, and its colour. A4's tree placement should match the density. */
+  /**
+   * Tree cover 0..1 as seen from afar, and its colour. Tree placement uses
+   * the same density (vegetation/species.ts), so near trees and the far
+   * canopy agree.
+   */
   canopy: Rgb;
   canopyDensity: number;
+  /** Grass blades (vegetation/grass.ts): density 0..1 and blade height factor. */
+  bladeDensity: number;
+  bladeHeight: number;
 }
 
 const GREY_ROCK: Rgb = [0.24, 0.225, 0.21];
@@ -202,6 +209,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: GREY_ROCK, rockSlope: 0.34,
     canopy: [0.05, 0.105, 0.03], canopyDensity: 0.04,
+    bladeDensity: 1, bladeHeight: 0.6,
   },
   deciduous: {
     grass: [0.085, 0.16, 0.03], grassAmount: 0.75,
@@ -209,6 +217,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: GREY_ROCK, rockSlope: 0.34,
     canopy: [0.05, 0.1, 0.028], canopyDensity: 0.85,
+    bladeDensity: 0.55, bladeHeight: 0.4,
   },
   taiga: {
     grass: [0.06, 0.1, 0.04], grassAmount: 0.65,
@@ -216,6 +225,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: COLD_ROCK, rockSlope: 0.32,
     canopy: [0.025, 0.055, 0.035], canopyDensity: 0.8,
+    bladeDensity: 0.45, bladeHeight: 0.3,
   },
   tundra: {
     grass: [0.22, 0.21, 0.11], grassAmount: 0.75,
@@ -223,6 +233,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: COLD_ROCK, rockSlope: 0.3,
     canopy: [0.03, 0.06, 0.035], canopyDensity: 0.06,
+    bladeDensity: 0.5, bladeHeight: 0.2,
   },
   desert: {
     grass: [0.3, 0.26, 0.12], grassAmount: 0.05,
@@ -230,6 +241,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.66, 0.46, 0.27], sandAmount: 1,
     rock: [0.42, 0.28, 0.17], rockSlope: 0.24,
     canopy: [0.1, 0.1, 0.05], canopyDensity: 0,
+    bladeDensity: 0.06, bladeHeight: 0.3,
   },
   mesa: {
     grass: [0.28, 0.22, 0.1], grassAmount: 0.08,
@@ -238,6 +250,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     // Banded by height in the shader (MESA_BANDS).
     rock: [0.45, 0.22, 0.12], rockSlope: 0.22,
     canopy: [0.08, 0.09, 0.04], canopyDensity: 0.01,
+    bladeDensity: 0.08, bladeHeight: 0.28,
   },
   marsh: {
     grass: [0.1, 0.15, 0.05], grassAmount: 0.8,
@@ -246,6 +259,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: GREY_ROCK, rockSlope: 0.34,
     canopy: [0.05, 0.09, 0.03], canopyDensity: 0.12,
+    bladeDensity: 0.9, bladeHeight: 0.85,
   },
   rainforest: {
     grass: [0.06, 0.17, 0.035], grassAmount: 0.8,
@@ -253,6 +267,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: [0.2, 0.2, 0.17], rockSlope: 0.36,
     canopy: [0.035, 0.1, 0.025], canopyDensity: 0.95,
+    bladeDensity: 0.6, bladeHeight: 0.55,
   },
   alpine: {
     grass: [0.13, 0.15, 0.07], grassAmount: 0.55,
@@ -260,6 +275,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: COLD_ROCK, rockSlope: 0.28,
     canopy: [0.03, 0.06, 0.035], canopyDensity: 0.012,
+    bladeDensity: 0.4, bladeHeight: 0.18,
   },
   coast: {
     grass: [0.14, 0.19, 0.06], grassAmount: 0.12,
@@ -268,6 +284,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.45, 0.37, 0.24], sandAmount: 1,
     rock: [0.25, 0.235, 0.22], rockSlope: 0.34,
     canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+    bladeDensity: 0.12, bladeHeight: 0.35,
   },
   ocean: {
     grass: [0.14, 0.19, 0.06], grassAmount: 0,
@@ -275,6 +292,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     sand: [0.3, 0.27, 0.2], sandAmount: 1,
     rock: [0.22, 0.21, 0.2], rockSlope: 0.34,
     canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+    bladeDensity: 0, bladeHeight: 0.3,
   },
 };
 
@@ -291,6 +309,32 @@ export const MESA_BANDS = {
   ] as readonly Rgb[],
   spacing: 2.6,
 } as const;
+
+/**
+ * Fog per biome: a tint on the haze near the horizon (sky and fog alike)
+ * and a scale on the fog density. Blended by the biome weights under the
+ * camera and eased over about 2 s (sky/biomeAtmosphere.ts).
+ */
+export interface BiomeAtmosphere {
+  fogTint: Rgb;
+  fogDensity: number;
+}
+
+export const BIOME_ATMOSPHERE: Record<BiomeName, BiomeAtmosphere> = {
+  grassland: { fogTint: [1, 1, 1], fogDensity: 1 },
+  deciduous: { fogTint: [0.97, 1, 0.95], fogDensity: 1.15 },
+  taiga: { fogTint: [0.92, 0.97, 1.04], fogDensity: 1.35 },
+  tundra: { fogTint: [0.97, 0.99, 1.04], fogDensity: 1.2 },
+  // Dusty, warm and clear.
+  desert: { fogTint: [1.12, 1.01, 0.84], fogDensity: 0.75 },
+  mesa: { fogTint: [1.14, 0.98, 0.82], fogDensity: 0.85 },
+  // Humid: thick, greyish-green haze.
+  marsh: { fogTint: [0.93, 1, 0.88], fogDensity: 2.4 },
+  rainforest: { fogTint: [0.94, 1.02, 0.95], fogDensity: 1.9 },
+  alpine: { fogTint: [1, 1, 1.02], fogDensity: 0.7 },
+  coast: { fogTint: [0.98, 1, 1.03], fogDensity: 1.15 },
+  ocean: { fogTint: [0.98, 1, 1.03], fogDensity: 1.1 },
+};
 
 function f(v: number): string {
   return Number.isInteger(v) ? `${v}.0` : `${v}`;
@@ -324,11 +368,12 @@ const premultiplied = (c: Rgb, a: number): number[] => [c[0] * a, c[1] * a, c[2]
  * GLSL twin of `composeBiomeWeights` plus the material table. Defines
  *   void biomeWeights(vec4 rA, vec4 rB, float t0, float h, float slope, out vec4 wA, out vec4 wB, out vec3 wO)
  * with rA/rB the region weights (biomes 0-3, 4-7) and wO = (alpine, coast,
- * ocean), and BiomeParams biomeParams(wA, wB, wO, wOg) to blend the
- * material parameters. Parameters (premultiplied by their amount where noted):
+ * ocean), BiomeParams biomeParams(wA, wB, wO, wOg) to blend the
+ * material parameters, and grassParams() for the grass blades. Parameters (premultiplied by their amount where noted):
  *   GRASS, DIRT, SAND  (rgb × amount, amount)
  *   ROCK               (rgb, rockSlope)
  *   CANOPY             (rgb × density, density)
+ *   BLADES             (density × height, density, 0, 0)
  * and a fallback colour per layer (*_DEFAULT) for where no biome uses it.
  */
 export function biomeGlsl(): string {
@@ -358,6 +403,18 @@ ${paramMatrices('DIRT', (m) => premultiplied(m.dirt, m.dirtAmount))}
 ${paramMatrices('SAND', (m) => premultiplied(m.sand, m.sandAmount))}
 ${paramMatrices('ROCK', (m) => [...m.rock, m.rockSlope])}
 ${paramMatrices('CANOPY', (m) => premultiplied(m.canopy, m.canopyDensity))}
+${paramMatrices('BLADES', (m) => [m.bladeDensity * m.bladeHeight, m.bladeDensity, 0, 0])}
+// A layer's colour from its premultiplied blend (rgb x amount, amount);
+// where no biome uses the layer, the fallback colour.
+vec3 layerColor(vec4 p, vec3 fallback) {
+  return (p.rgb + fallback * 0.02) / (p.a + 0.02);
+}
+// Grass blades: the grass layer (as in biomeParams) and the blade
+// parameters (density x height, density) for the ground weights.
+void grassParams(vec4 wA, vec4 wB, vec3 wOg, out vec4 grass, out vec4 blades) {
+  grass = GRASS_A * wA + GRASS_B * wB + GRASS_O * wOg;
+  blades = BLADES_A * wA + BLADES_B * wB + BLADES_O * wOg;
+}
 struct BiomeParams { vec4 grass; vec4 dirt; vec4 sand; vec4 rock; vec4 canopy; };
 // Blends every material parameter. The ground layers use wOg (the overlays
 // with snow-covered alpine ground removed); rock and canopy use wO. Groups
