@@ -29,14 +29,52 @@ When something fails:
 ## Verification per stage (to be agreed before each stage)
 Everything below is **my draft**; we finalise each block together before its stage starts. `npm run verify` always runs as well.
 
-- **A. Biomes**
-  - Tests:
-    - weights sum to 1
-    - hot biomes never touch cold ones (sampled over a 40 km area)
-    - border transitions 50–100 m wide
-    - `biomeWeightsAt` matches the worker's textures
-  - Screenshots: 6 biome-border aerials at 1024x576, plus 1 mesa close-up at full size.
-  - Perf gate: unchanged.
+- **A. Biomes** (**agreed 2026-12-14**)
+  - Unit tests (`tests/biomes.test.ts`, plus additions to `terrain.test.ts` and `vegetation.test.ts`) use 3 seeds (12345 and 2 others) over a 40 km × 40 km area around spawn. Thresholds are fixed: if a check fails, the code changes, not the check.
+  - **A1: region map and weights**
+    - Weights are ≥ 0 and sum to 1 within 1e-9, at 250k points per seed.
+    - Hot never touches cold. Hot is desert, mesa and rainforest; cold is tundra and taiga. This applies to region biomes only; alpine snow is a height overlay and may appear on any peak cold enough for it.
+      - No two neighbouring cells are hot and cold.
+      - No sample has weight in both a hot and a cold biome.
+      - Neighbouring cells' site temperatures differ by ≤ 3 °C.
+      - Each temperature class in the table is ≥ 8 °C wide.
+    - Table rules: every mesa cell's site is dry and warm, and every marsh cell's site is low.
+    - Border width: the 10–90% transition width, measured along the steepest direction at ≥ 500 border crossings.
+      - Median: 50–100 m.
+      - 5th percentile: ≥ 25 m (no hard seams from the warp).
+      - 95th percentile: ≤ 250 m.
+    - Coverage: each of the 8 region biomes is found within 24 km of spawn for every test seed, and no biome covers more than 35% of the land.
+    - Determinism: the same seed gives the same weights in any order of evaluation; a different seed gives different weights.
+    - Spawn: on land and never in marsh, for 5 seeds.
+    - Biome textures, checked in whichever step adds them:
+      - each texel's 8 bytes sum to exactly 255
+      - each byte is within ±1 of `biomeWeightsAt` × 255
+      - border texels are bit-identical between neighbouring chunks (added to the seam tests)
+  - **A2: terrain shape**
+    - The seam and erosion-margin tests also run on chunk pairs in mesa, marsh, alpine and desert.
+    - Mean slope inside biomes (weight > 0.9) is ordered tundra < grassland < alpine.
+    - Desert has more 30–80 m relief than grassland: mean |h − h blurred at 50 m| is larger.
+    - Marsh: ≥ 90% of interior samples lie between −1 and +1.5 m, and 5–30% lie below 0 m (pools).
+    - Mesa: in the interior, ≥ 40% of samples have a slope under 5% and ≥ 5% are steeper than 45°.
+  - **A3: materials and shaders**
+    - Shader warm-up and the no-compile-mid-game check are covered by `npm run verify`.
+    - Screenshots: 1 mesa close-up at 2560x1440, plus desert/mesa and alpine-treeline aerials at 1024x576.
+  - **A4: vegetation, grass, fog and HUD**
+    - No plant is placed where its species' odds are 0 for the biome weights at its position.
+    - Reeds, jungle trees and dead trees each appear in a sample chunk of their biome.
+    - The existing vertex-budget test covers the new models.
+    - Fog and sky easing (a pure function): reaches 95% in 2 s ±10%, and gives the same result at 30 and 144 fps within 1%.
+    - Walktest: the HUD label and `biomeWeightsAt` report the new biome names at a marsh found by search.
+    - Screenshots at 1024x576:
+      - 6 biome-border aerials: desert/mesa, taiga/tundra, grassland/deciduous, marsh, rainforest, alpine treeline
+      - 3 eye-level walk shots: rainforest, marsh, taiga
+    - End of stage: all existing presets run once at 1024x576 to check for errors. Only the shots the biome change affects get looked at.
+  - **Fixed coordinates:** the perf `ground` phase, the walktest tree-trunk check and the `meadow*`/`walk` presets use (14, 836). They are moved to spots found by search, with the same intent (eye level, grass and full-detail trees nearby).
+  - **Perf**
+    - The vsync gate is unchanged: p99 ≤ 18 ms, no frame over 25 ms, no long tasks, no mid-game shader compiles.
+    - Without vsync (`npm run perf -- --unthrottled`): before A1, each phase's p50 frame time is recorded (median of 3 runs) in the Decision log as the baseline.
+    - After A3 and after A4, each phase's p50 must be ≤ its baseline + 15%.
+    - At A4 a new `jungle` phase is added: eye level in rainforest, where vegetation is densest. Its limit is the `ground` baseline + 15%.
 - **B. Rivers and lakes**
   - Tests:
     - water levels never rise downstream
@@ -71,6 +109,24 @@ Everything below is **my draft**; we finalise each block together before its sta
 
 ## Decision log
 _(Each step adds what was decided or changed, with the date.)_
+
+- **2026-12-14, Stage A verification agreed** (see the Stage A block above):
+  - Blend cutoff lowered from 150 m to about 85 m. The 150 m formula gives about 133 m from 10% to 90%, which is outside the agreed 50–100 m.
+  - The hot/cold test covers region biomes only. Alpine snow may cap tall peaks in hot regions.
+  - New perf check without vsync: each phase's p50 ≤ the pre-A baseline + 15%, after A3 and A4. The vsync gate can't see extra cost until frames pass 16.7 ms.
+  - Fixed-coordinate checks at (14, 836) move to spots found by search.
+  - All existing presets run once at the end of A, as an error check.
+- **2026-12-14, pre-A perf baseline without vsync.** Measured with `npm run perf -- --unthrottled --seconds=10`, seed 12345, 2560x1440, Apple M4, on commit 5dedbd8. Values are frame-time p50 in ms, the median of 3 runs; the limit is baseline + 15%.
+
+  | Phase | Runs | Baseline | Limit |
+  |---|---|---|---|
+  | hover | 11.4 / 11.4 / 12.1 | 11.4 | 13.1 |
+  | coast | 8.8 / 8.9 / 9.3 | 8.9 | 10.2 |
+  | ground | 12.2 / 12.3 / 12.5 | 12.3 | 14.1 |
+  | flight | 10.5 / 10.8 / 11.4 | 10.8 | 12.4 |
+  | jungle (new at A4) | n/a | uses ground | 14.1 |
+
+  The three runs spread by about 6%, with run 3 the slowest. The ground baseline was taken at (14, 836); that phase moves to a spot found by search in Stage A.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:
@@ -143,8 +199,8 @@ Files that change:
 - **Regional biomes:**
   - Jittered Voronoi cells about 1.8 km across, looked up through a domain warp (±250 m) so borders are organic.
   - Each cell's biome comes from a Whittaker-style table, using the low-frequency temperature (~30 km scale) and moisture (~20 km) at the cell's site, plus the site's base height (marsh only when low, mesa only when dry and warm).
-- **Neighbours stay plausible:** neighbouring cells differ by at most about 3 °C, while temperature classes are at least 8 °C wide. Hot biomes (desert, mesa, rainforest) therefore never touch cold ones (tundra, taiga, alpine snow). A test checks this.
-- **Blending:** each cell's weight is proportional to max(0, 1 − (dᵢ − d_min)/150 m) over the 3×3 cells, then normalised. This gives a border transition of about 75 m.
+- **Neighbours stay plausible:** neighbouring cells differ by at most about 3 °C, while temperature classes are at least 8 °C wide. Hot biomes (desert, mesa, rainforest) therefore never touch cold ones (tundra, taiga). A test checks this. Alpine snow is a height overlay, so it may cap a tall peak in any region.
+- **Blending:** each cell's weight is proportional to max(0, 1 − (dᵢ − d_min)/R) over the 3×3 cells, then normalised. R starts at about 85 m, tuned so the median 10–90% border width is about 75 m. (With R = 150 m, a straight border blends over 150 m edge to edge, about 133 m from 10% to 90%.)
 - **Overlays computed per sample:** these are identical on the CPU and GPU, using GLSL generated from TypeScript as now:
   - ocean: height < 0
   - coast: the shoreline band, with beaches where it is gentle and cliffs where it is steep
