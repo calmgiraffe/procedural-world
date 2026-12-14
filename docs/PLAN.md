@@ -295,6 +295,18 @@ _(Each step adds what was decided or changed, with the date.)_
 
     Workers averaged 156 ms per chunk during the flight; no long tasks; no shader compiles mid-game.
   - Committed at your request before `npm run verify` was run; shadow flicker reported right after, to be fixed next.
+- [x] **Fix: shadow flicker.** It was present before A4 and only showed while the sun moves.
+  - **Cause:** three's `SunLight` snaps its cascades to texels in light space. The sun moves 15° per minute, so that space rotated a little every frame, and every shadow edge was re-rasterized on a new grid.
+  - **Fix:** the shadow direction follows the light in 0.25° steps, about one per second at normal speed (`SHADOW_STEP_COS` in `environment.ts`). It snaps at once when the moon takes over or the time jumps. Shading keeps the continuous direction.
+  - **Measured** (meadow, 1024x576, wind clock frozen for the probe only): 40 screenshots in a row. A pixel counts as flickering if its total change is over 24 levels and at least 3× its net change.
+
+    | | Sun moving | Sun frozen |
+    |---|---|---|
+    | Before | 3.9–4.0% | 0.01% |
+    | After | 0.14–0.32% | 0.02% |
+    | Shadows off | 0.02–0.04% | 0% |
+
+    What remains with the sun moving is one re-rasterization of the edges per step.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

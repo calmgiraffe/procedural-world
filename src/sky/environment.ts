@@ -34,6 +34,11 @@ const SKY_INTENSITY = 20;
 const SUN_LIGHT = 1.25;
 const MOON_LIGHT = new Color(0.32, 0.4, 0.58).multiplyScalar(0.11);
 const SHADOW_RANGE = 900;
+/**
+ * The shadow direction moves only once the light is this far from it: 0.25°,
+ * one step per real second at normal speed (the sun moves 15° per minute).
+ */
+const SHADOW_STEP_COS = Math.cos((0.25 * Math.PI) / 180);
 
 function fullscreenTriangle(): BufferGeometry {
   const g = new BufferGeometry();
@@ -75,6 +80,9 @@ export class Environment {
   private readonly cameraRotation = new Matrix4();
   private readonly sunDisc = { value: 1 };
   private underwaterSaved = 0;
+  /** Direction the shadow map is rendered from (see SHADOW_STEP_COS). */
+  private readonly shadowDir = new Vector3(0, 1, 0);
+  private shadowFromMoon = false;
 
   constructor(scene: Scene, startHours: number) {
     this.time = new TimeOfDay(startHours);
@@ -228,8 +236,16 @@ export class Environment {
       (lc.b * Math.max(dir.y, 0) + amb.b) * groundAlbedo,
     );
 
-    // Shadows from the dominant light; fade them out as it gets dim.
-    this.light.position.copy(dir).multiplyScalar(100);
+    // Shadows from the dominant light; fade them out as it gets dim. The
+    // shadow direction follows the light in steps: the cascades are snapped
+    // to texels in light space, which only holds still while the direction
+    // does. Rotating it a little every frame re-rasterizes every edge on a
+    // new grid, and the shadows shimmer.
+    if (useMoon !== this.shadowFromMoon || dir.dot(this.shadowDir) < SHADOW_STEP_COS) {
+      this.shadowDir.copy(dir);
+      this.shadowFromMoon = useMoon;
+    }
+    this.light.position.copy(this.shadowDir).multiplyScalar(100);
     this.light.updateMatrixWorld();
     // castShadow stays on (toggling it would recompile every material);
     // a dim light just gets faint shadows.
