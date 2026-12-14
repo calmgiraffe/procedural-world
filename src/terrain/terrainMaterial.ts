@@ -16,7 +16,7 @@ import {
   type IUniform,
 } from 'three';
 import { CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES } from '../config.ts';
-import { biomeGlsl } from '../biomes/biomes.ts';
+import { biomeGlsl } from '../biomes/legacyBiomes.ts';
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { DETAIL_LAYER_COUNT } from './detailTextures.ts';

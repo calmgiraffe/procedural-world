@@ -17,8 +17,10 @@ import { ChunkMesh, type TerrainChunk } from './terrain/terrainChunk.ts';
 import { DETAIL_SIZE, generateDetailTextures } from './terrain/detailTextures.ts';
 import { TerrainShape } from './terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from './terrain/spawn.ts';
-import { BIOME_COUNT, BIOME_LABELS, BIOMES, biomeWeights, dominantBiome, type BiomeName } from './biomes/biomes.ts';
+import { BIOME_COUNT, BIOME_LABELS, BIOMES, biomeWeights, dominantBiome, type BiomeName } from './biomes/legacyBiomes.ts';
 import { findBiome } from './biomes/search.ts';
+import { BIOMES as REGION_MAP_BIOMES, BIOME_COUNT as REGION_MAP_BIOME_COUNT } from './biomes/biomes.ts';
+import { BiomeRegions } from './biomes/regions.ts';
 import { Environment } from './sky/environment.ts';
 import { Water, WATER_LAYER } from './water/water.ts';
 import { HdrPipeline } from './render/hdrPipeline.ts';
@@ -58,6 +60,8 @@ export class App {
   /** Linear HDR render target + tone-mapping pass (null: draw straight to the canvas). */
   private readonly hdr: HdrPipeline | null;
   private shape: TerrainShape;
+  /** The new biome region map (Stage A). The HUD and shaders still use the legacy biomes until A3/A4. */
+  private regions: BiomeRegions;
   private spawn: SpawnPoint;
   private readonly view: ViewState = { x: 0, y: 0, z: 0, dirX: 0, dirZ: -1 };
   /** World position of the render-space origin (x/z only; y is never shifted). */
@@ -78,6 +82,7 @@ export class App {
   private frameMsAvg = 16.7;
   private readonly samples: FrameSample[] = [];
   private readonly biomeScratch = new Float64Array(BIOME_COUNT);
+  private readonly biomeMapScratch = new Float64Array(REGION_MAP_BIOME_COUNT);
   private biomeLabel = '-';
   private biomeCheckedAt = -1;
   private initialLoadDone = false;
@@ -120,7 +125,8 @@ export class App {
     resize(this.engine.bufferSize.width, this.engine.bufferSize.height);
 
     this.shape = new TerrainShape(this.seed);
-    this.spawn = findSpawn(this.shape);
+    this.regions = new BiomeRegions(this.seed, this.shape);
+    this.spawn = findSpawn(this.shape, this.regions);
     this.chunks = new ChunkManager(
       this.engine.renderer,
       this.worldRoot,
@@ -304,6 +310,19 @@ export class App {
     return BIOME_LABELS[BIOMES[k]];
   }
 
+  /**
+   * Weights of the new biome set (sum 1) at a world position, from the
+   * region map plus the ocean, coast and alpine overlays at the loaded
+   * ground height and slope. For audio and (from A4) the HUD.
+   */
+  biomeWeightsAt(x: number, z: number, out: Float64Array = this.biomeMapScratch): Float64Array {
+    const h = this.groundHeight(x, z);
+    const gx = (this.groundHeight(x + 2, z) - this.groundHeight(x - 2, z)) / 4;
+    const gz = (this.groundHeight(x, z + 2) - this.groundHeight(x, z - 2)) / 4;
+    const slope = 1 - 1 / Math.sqrt(1 + gx * gx + gz * gz);
+    return this.regions.biomeWeightsAt(x, z, h, slope, out);
+  }
+
   private handleKeys(): void {
     const i = this.input;
     if (i.wasPressed('KeyG')) this.player.setMode(this.player.mode === 'fly' ? 'walk' : 'fly', this.walkWorld);
@@ -326,7 +345,8 @@ export class App {
     this.seed = seed;
     writeSeedToUrl(seed);
     this.shape = new TerrainShape(seed);
-    this.spawn = findSpawn(this.shape);
+    this.regions = new BiomeRegions(seed, this.shape);
+    this.spawn = findSpawn(this.shape, this.regions);
     this.chunks.setSeed(seed);
     this.player.position.set(this.spawn.x, 0, this.spawn.z);
     this.player.stop();
@@ -407,6 +427,14 @@ export class App {
       findBiome: (name) => {
         if (!(BIOMES as readonly string[]).includes(name)) return null;
         return findBiome(this.shape, name as BiomeName, this.spawn.x, this.spawn.z);
+      },
+      biomeWeightsAt: (x, z) => {
+        const w = this.biomeWeightsAt(x, z);
+        const out: Record<string, number> = {};
+        REGION_MAP_BIOMES.forEach((name, k) => {
+          out[name] = w[k];
+        });
+        return out;
       },
       groundHeight: (x, z) => this.chunks.heightAt(x, z),
       obstacles: (x, z, range) => {

@@ -1,5 +1,6 @@
 import { runAll } from './harness.ts';
 import './rng.test.ts';
+import './biomes.test.ts';
 import './terrain.test.ts';
 import './vegetation.test.ts';
 

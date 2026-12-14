@@ -42,7 +42,10 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - heightfield (`TerrainShape`), erosion, `chunkGen` (worker-side generation)
   - `workerPool` / `chunk.worker`, `chunkManager` (loading, LOD, upload budget)
   - `lodGrids` + `shaders/displace.glsl`, `terrainMaterial` + `shaders/terrain.frag.glsl`
-- `src/biomes/biomes.ts`: biome weights. One table produces both the CPU version and the GLSL (`biomeGlsl`).
+- `src/biomes/`:
+  - `regions.ts`: the Stage A region map (temperature poles, Voronoi cells, Whittaker table, blending)
+  - `biomes.ts`: the new biome set and its per-sample overlays (`composeBiomeWeights`)
+  - `legacyBiomes.ts`: the old climate-threshold biomes. One table produces both the CPU version and the GLSL (`biomeGlsl`). Shaders, vegetation and the HUD use it until A3/A4 replace it.
 - `src/vegetation/`:
   - placement (runs in workers), species, models
   - `vegetation.ts`: instanced drawing; the simplified and distant models are read from a texture by vertex index

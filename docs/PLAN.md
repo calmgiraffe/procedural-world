@@ -19,7 +19,7 @@ When something fails:
 - **Plan conflicts:** if a step can only pass by changing the plan, I stop and ask.
 
 ## Status
-- [ ] **A. Biomes:** A1 region map, weights and tests · A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
+- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
@@ -127,6 +127,48 @@ _(Each step adds what was decided or changed, with the date.)_
   | jungle (new at A4) | n/a | uses ground | 14.1 |
 
   The three runs spread by about 6%, with run 3 the slowest. The ground baseline was taken at (14, 836); that phase moves to a spot found by search in Stage A.
+- **2026-12-14, A1 done: region map, weights and tests.**
+  - **Files.**
+    - New: `src/biomes/regions.ts` (temperature field, Voronoi cells, table, blending), `src/biomes/biomes.ts` (the new set and its overlays), `tests/biomes.test.ts`.
+    - The old climate-threshold biomes moved to `src/biomes/legacyBiomes.ts`. The terrain shader, grass, vegetation, HUD and `findBiome` still use them until A3/A4. Delete that file at the end of A4, and update README's biome section then.
+    - New biome order: 8 region biomes (grassland, deciduous, taiga, tundra, desert, mesa, marsh, rainforest), then the overlays alpine, coast, ocean.
+  - **Temperature is not fBm** (deviation from the draft's "~30 km" fBm).
+    - Why: fBm's steepest spots are about 2.2× its median slope. Under the ≤ 3 °C neighbour rule, hot and cold zones would be too rare and far apart for the 24 km coverage check.
+    - Instead: T = 11 + clamp(0.7 °C/km × (d_cool − d_warm) / 2, ±14 °C). Here d_warm and d_cool are the distances to the nearest warm and cool "pole", on a checkerboard lattice with 52 km spacing, ±0.3 jitter and a seeded rotation.
+    - The field changes by at most 0.7 °C/km by construction. Neighbouring sites are at most 3.97 km apart, so they differ by ≤ 2.78 °C for every seed, not only the tested ones.
+    - Anchoring: the world origin sits midway between an unjittered warm pole and cool pole. Spawn is therefore always temperate (about 11 °C), with hot and cold land within reach. Away from spawn, a 40 km window can be mostly cold or mostly hot.
+  - **Classes** (sea-level °C): cold < 6.5, temperate 6.5–15.5, hot ≥ 15.5. The field's range is −3 to 25, so each class is at least 9 °C wide.
+  - **Table:**
+    - cold: tundra if moisture < 0.42 + 0.05 per °C below 6.5, else taiga
+    - temperate: marsh if moisture ≥ 0.58 and the site's base height is 0.5–12 m; else deciduous if moisture ≥ 0.52 − 0.05 × (T − 11); else grassland
+    - hot: rainforest if moisture ≥ 0.58; else mesa if the site is ≥ 70 m high; else desert
+  - **Moisture** reuses the existing per-sample field (~10 km scale plus coastal wetness), not the draft's ~20 km. A single hot or cold zone then usually holds both dry and wet sites.
+  - **Cells:**
+    - 1.8 km lattice with site jitter ±0.28 of a cell, which keeps the 3×3 lookup exact
+    - warp ±250 m at a 1.6 km wavelength, 2 octaves
+    - blend R = 90 m, up from 85, giving a median border width of 73–75 m
+  - **Overlays** (`composeBiomeWeights`):
+    - ocean below −0.5 to −3 m, except marsh pools shallower than 4–8 m
+    - coast up to 4.5 m on gentle shores and up to 20 m on steep ones, and never in marsh
+    - alpine where the altitude temperature (lapse 0.009 °C/m) is under 1–4 °C, and only above 220–320 m
+  - **Not yet wired:**
+    - The new temperature feeds only the region map and the overlays; the climate texture still carries the old one until A3.
+    - Biome weight textures and their tests are deferred to A3, where the shader first reads them.
+  - **For A2:** cell classification reads `TerrainShape.heightAt` at each site. That site height must stay free of biome shape modifiers, or the classification becomes circular.
+  - **Test definitions:**
+    - seeds 12345, 777 and 31337; the spawn test adds 1 and 2
+    - "neighbouring" means the 8 cells around a cell
+    - land means base height > 0
+    - a biome is "found" where it is dominant with weight > 0.9, on a 400 m grid
+    - border widths are measured at 600 crossings per seed
+  - **Results:**
+    - largest difference between neighbouring sites: 2.51 °C
+    - border width: p5 48 m, median 73–75 m, p95 150–157 m
+    - largest land share: 22%
+    - spawn for 12345 unchanged at (96, 0)
+    - a scratch sweep of 100 seeds passed coverage and the 35% cap for every seed (largest share: p90 27%, max 32%)
+  - `App.biomeWeightsAt` and `__world.biomeWeightsAt(x, z)` return the new weights at the loaded ground. The HUD label switches in A4.
+  - Verify passed: the perf gate's p99 was 16.8 ms in every phase.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

@@ -1,4 +1,6 @@
 import type { TerrainShape } from './heightfield.ts';
+import { BIOME_MARSH, REGION_BIOME_COUNT } from '../biomes/biomes.ts';
+import type { BiomeRegions } from '../biomes/regions.ts';
 
 export interface SpawnPoint {
   x: number;
@@ -7,10 +9,12 @@ export interface SpawnPoint {
 
 /**
  * Finds a dry, fairly flat spot near the world origin to start at, walking
- * outward in square rings. Deterministic per seed.
+ * outward in square rings, never in (or blending into) marsh. Deterministic
+ * per seed.
  */
-export function findSpawn(shape: TerrainShape, maxRadius = 40000): SpawnPoint {
+export function findSpawn(shape: TerrainShape, regions: BiomeRegions, maxRadius = 40000): SpawnPoint {
   const step = 96;
+  const w = new Float64Array(REGION_BIOME_COUNT);
   const rings = Math.ceil(maxRadius / step);
   for (let ring = 0; ring <= rings; ring++) {
     const r = ring * step;
@@ -32,7 +36,9 @@ export function findSpawn(shape: TerrainShape, maxRadius = 40000): SpawnPoint {
       if (h < 6 || h > 160) continue;
       const hx = shape.heightAt(x + 8, z) - shape.heightAt(x - 8, z);
       const hz = shape.heightAt(x, z + 8) - shape.heightAt(x, z - 8);
-      if (Math.hypot(hx, hz) / 16 < 0.22) return { x, z };
+      if (Math.hypot(hx, hz) / 16 >= 0.22) continue;
+      if (regions.regionWeightsAt(x, z, w)[BIOME_MARSH] > 0) continue;
+      return { x, z };
     }
   }
   return { x: 0, z: 0 };

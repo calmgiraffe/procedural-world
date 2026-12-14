@@ -23,7 +23,7 @@ import {
   BIOME_TUNDRA,
   biomeWeights,
   temperatureAt,
-} from '../biomes/biomes.ts';
+} from '../biomes/legacyBiomes.ts';
 import { TEMP_MAX, TEMP_MIN } from '../terrain/heightfield.ts';
 import { chunkByteAt, chunkHeightAt } from '../terrain/sampling.ts';
 import { SP_BROADLEAF, SP_BUSH, SP_CACTUS, SP_CONIFER, SP_PALM, SP_ROCK, VEG_STRIDE } from './species.ts';

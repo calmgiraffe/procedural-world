@@ -28,7 +28,7 @@ import {
   type Vector3,
 } from 'three';
 import { CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../config.ts';
-import { biomeGlsl } from '../biomes/biomes.ts';
+import { biomeGlsl } from '../biomes/legacyBiomes.ts';
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { TEMP_MAX, TEMP_MIN } from '../terrain/heightfield.ts';

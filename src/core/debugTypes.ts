@@ -70,6 +70,8 @@ export interface WorldDebugApi {
   /** Simulates a held key (by `KeyboardEvent.code`). */
   setKey(code: string, down: boolean): void;
   findBiome(name: string): BiomeLocation | null;
+  /** Weights of the new biome set (Stage A region map plus overlays) by name; they sum to 1. */
+  biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;
   /** Solid obstacles walking collides with (trunks, boulders) near a position. */
   obstacles(x: number, z: number, range: number): { x: number; z: number; r: number }[];

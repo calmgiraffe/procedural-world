@@ -1,5 +1,5 @@
 import type { TerrainShape } from '../terrain/heightfield.ts';
-import { BIOME_COUNT, BIOMES, biomeWeights, type BiomeName } from './biomes.ts';
+import { BIOME_COUNT, BIOMES, biomeWeights, type BiomeName } from './legacyBiomes.ts';
 
 export interface BiomeHit {
   x: number;
