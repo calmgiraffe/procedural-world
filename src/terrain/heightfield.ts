@@ -41,6 +41,7 @@ const F_CONTINENT = 0;
 const F_WARP_X = 1;
 const F_WARP_Z = 2;
 const F_MOUNTAIN = 3;
+/** Sea-level temperature (°C) from the region map's temperature field. */
 const F_TEMP = 4;
 const F_MOIST = 5;
 const F_FOREST = 6;
@@ -58,11 +59,9 @@ const F_W_TUNDRA = 10;
 const F_W_DESERT = 11;
 const F_W_MESA = 12;
 const F_W_MARSH = 13;
-/** Region-map sea-level temperature (°C), for the alpine overlay. */
-const F_T0 = 14;
 /** Mesa from the wide shape blend: its lift and relief damping ramp over that width. */
-const F_WS_MESA = 15;
-const FIELD_COUNT = 16;
+const F_WS_MESA = 14;
+const FIELD_COUNT = 15;
 
 /** Mean of ridged(·, 8 octaves) and of its square, measured over many samples; used to damp relief around its mean. */
 const RIDGE_MEAN = 0.262;
@@ -147,7 +146,6 @@ export class TerrainShape {
   private readonly hills: Simplex2;
   private readonly ridges: Simplex2;
   private readonly detail: Simplex2;
-  private readonly temperature: Simplex2;
   private readonly moisture: Simplex2;
   private readonly forest: Simplex2;
   private readonly variation: Simplex2;
@@ -184,7 +182,6 @@ export class TerrainShape {
     this.hills = s(7);
     this.ridges = s(8);
     this.detail = s(9);
-    this.temperature = s(10);
     this.moisture = s(11);
     this.forest = s(12);
     this.variation = s(13);
@@ -219,7 +216,7 @@ export class TerrainShape {
     const inland = smoothstep(0.0, 0.55, c);
     const belt = fbm(this.mountainMask, x / 9000, z / 9000, 3) + 0.22 * inland - 0.05;
     out[F_MOUNTAIN] = smoothstep(-0.2, 0.45, belt) * smoothstep(0.02, 0.2, c);
-    out[F_TEMP] = 14 + 26 * fbm(this.temperature, x / 15000, z / 15000, 3);
+    out[F_TEMP] = this.regions.temperature.at(x, z);
     out[F_MOIST] = clamp(0.48 + 0.85 * fbm(this.moisture, x / 10000, z / 10000, 3) + 0.18 * (1 - inland), 0, 1);
     out[F_FOREST] = clamp(0.5 + 0.9 * fbm(this.forest, x / 900, z / 900, 3), 0, 1);
     out[F_VARIATION] = clamp(0.5 + 0.8 * fbm(this.variation, x / 380, z / 380, 2), 0, 1);
@@ -238,7 +235,6 @@ export class TerrainShape {
     out[F_W_DESERT] = w[BIOME_DESERT];
     out[F_W_MESA] = w[BIOME_MESA];
     out[F_W_MARSH] = w[BIOME_MARSH];
-    out[F_T0] = this.regions.temperature.at(x, z);
     out[F_WS_MESA] = ws[BIOME_MESA];
   }
 
@@ -282,7 +278,7 @@ export class TerrainShape {
     // Alpine is a height overlay; it takes its share before the region biomes.
     const S = SHAPE;
     const o = OVERLAYS;
-    const t = temperatureAt(f[F_T0], base);
+    const t = temperatureAt(f[F_TEMP], base);
     const alpine = (1 - smoothstep(o.alpineT[0], o.alpineT[1], t)) * smoothstep(o.alpineH[0], o.alpineH[1], base);
     const rest = 1 - alpine;
     const wg = rest * f[F_W_GRASSLAND];

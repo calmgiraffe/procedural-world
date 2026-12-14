@@ -4,7 +4,7 @@
  * generator changes, not the check.
  */
 import { hash3, toUnit } from '../src/core/rng.ts';
-import { CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
+import { BIOME_TEX_SIZE, BIOME_TEX_SPACING, CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
 import {
   BIOME_ALPINE,
   BIOME_COUNT,
@@ -34,7 +34,7 @@ import {
   temperatureClass,
   type RegionCell,
 } from '../src/biomes/regions.ts';
-import { ChunkGenerator } from '../src/terrain/chunkGen.ts';
+import { ChunkGenerator, fillBiomeTextures } from '../src/terrain/chunkGen.ts';
 import { TerrainShape } from '../src/terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from '../src/terrain/spawn.ts';
 import { assert, test } from './harness.ts';
@@ -528,4 +528,59 @@ test('A2 shape: region cells are classified from the base height, which has no b
     }
     assert(differs > 0, `seed ${seed}: modifiers changed no site's height`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// A3: biome weight textures
+// ---------------------------------------------------------------------------
+
+test('A3 biome textures: each texel\'s 8 bytes sum to 255, each within ±1 of the region weight × 255', () => {
+  const N = BIOME_TEX_SIZE;
+  const half = N * N * 4;
+  const tex = new Uint8Array(2 * half);
+  const region = new Float64Array(REGION_BIOME_COUNT);
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const scx = Math.floor(w.spawn.x / CHUNK_SIZE);
+    const scz = Math.floor(w.spawn.z / CHUNK_SIZE);
+    let texels = 0;
+    let mixed = 0;
+    let worst = 0;
+    // 7 x 7 chunks, 5 chunks apart: about 9 km x 9 km around spawn.
+    for (let b = -3; b <= 3; b++) {
+      for (let a = -3; a <= 3; a++) {
+        const cx = scx + 5 * a;
+        const cz = scz + 5 * b;
+        fillBiomeTextures(w.regions, cx, cz, tex);
+        for (let j = 0; j < N; j++) {
+          for (let i = 0; i < N; i++) {
+            w.regions.regionWeightsAt(cx * CHUNK_SIZE + i * BIOME_TEX_SPACING, cz * CHUNK_SIZE + j * BIOME_TEX_SPACING, region);
+            const o = (j * N + i) * 4;
+            let sum = 0;
+            let nonzero = 0;
+            for (let k = 0; k < REGION_BIOME_COUNT; k++) {
+              const byte = tex[(k < 4 ? 0 : half) + o + (k & 3)];
+              sum += byte;
+              if (byte > 0) nonzero++;
+              const err = Math.abs(byte - region[k] * 255);
+              worst = Math.max(worst, err);
+              assert(err <= 1, `seed ${seed} chunk ${cx},${cz} texel ${i},${j}: ${BIOMES[k]} byte ${byte} vs ${region[k] * 255}`);
+            }
+            assert(sum === 255, `seed ${seed} chunk ${cx},${cz} texel ${i},${j}: bytes sum to ${sum}`);
+            texels++;
+            if (nonzero > 1) mixed++;
+          }
+        }
+      }
+    }
+    console.log(`        seed ${seed}: ${texels} texels, ${mixed} blended, largest error ${worst.toFixed(3)} / 255`);
+    assert(mixed >= 1000, `seed ${seed}: only ${mixed} blended texels; the check needs borders`);
+  }
+  // The generator writes the same bytes.
+  const w = world(SEEDS[0]);
+  const cx = Math.floor(w.spawn.x / CHUNK_SIZE);
+  const cz = Math.floor(w.spawn.z / CHUNK_SIZE);
+  fillBiomeTextures(w.regions, cx, cz, tex);
+  const d = new ChunkGenerator(w.seed).generate(cx, cz);
+  assert(d.biome.length === tex.length && d.biome.every((v, k) => v === tex[k]), 'ChunkData.biome differs from fillBiomeTextures');
 });

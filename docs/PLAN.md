@@ -19,7 +19,7 @@ When something fails:
 - **Plan conflicts:** if a step can only pass by changing the plan, I stop and ask.
 
 ## Status
-- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
+- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · ✅ A3 materials and shaders · A4 vegetation, grass, fog and HUD
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
@@ -222,6 +222,30 @@ _(Each step adds what was decided or changed, with the date.)_
     - the seam and wider-margin tests pass for chunk pairs in mesa, marsh, alpine and desert
   - **Known look:** where marsh meets hills, there is a 15–20 m bank along the border. A wider marsh blend would fail the marsh band check. The curved scarp in the seed 12345 mesa preview is an existing mountain ridge (present with every modifier off).
   - Verify passed (run by you).
+- **2026-12-14, A3 done: materials and shaders.**
+  - **Biome weight textures.** Each chunk carries two 33×33 RGBA8 textures (`ChunkData.biome`, texels every 8 m at exact world positions): the 8 region-biome weights, quantised by `quantizeRegionWeights` (round down, then the missing bytes go to the largest remainders), so each texel's bytes sum to exactly 255. They are filled from `regionWeightsAt` directly, not from the 16 m coarse field the shape modifiers use.
+  - **Deviation in the texture check:** the textures hold region weights only, so the ±1 check compares them with `regionWeightsAt` × 255, not the full `biomeWeightsAt`. The ocean, coast and alpine overlays are computed per pixel in the shader by `biomeGlsl()` (generated from the same `OVERLAYS` constants as `composeBiomeWeights`).
+  - **Climate texture temperature** is now the region-map temperature (`TemperatureField`), as planned in A1. The old 15 km fBm temperature is gone, and heights are bit-identical to before (the alpine overlay already used the region temperature). Legacy grass, vegetation, HUD and `findBiome` now read the new temperature through the legacy rules until A4. At the meadow spot (14, 836) it moves from 11.3 to 11.8 °C.
+  - **Materials** (`BIOME_MATERIALS` in `biomes.ts`): per biome grass, dirt (litter, scree, mud) and sand colours and amounts, rock colour and rock slope, and far canopy colour and density. The shader blends them as premultiplied 4×4 matrices (biomes 0–3, 4–7, overlays) and skips groups with no weight. Special cases:
+    - mesa rock is banded by height (`MESA_BANDS`), fading to the average where a pixel spans a band
+    - marsh ground below about 1 m is darker, with a sheen
+    - coast sand is wet at the waterline
+    - snow covers alpine ground from 1 °C down to −3 °C altitude temperature (`SNOW`), replacing its ground layers
+  - **For A4:** `canopyDensity` is what the terrain shows beyond the trees' draw distance. Tree placement should follow it. Until then, near trees (legacy) and far canopy can disagree, and the mesa and desert in the screenshots still carry legacy forest.
+  - **Tests:**
+    - Texture check over 49 chunks per seed: 53k texels per seed, 9–13k of them blended. Every texel's bytes sum to 255; largest error 0.66/255.
+    - The seam tests compare border texels too, including the mesa, marsh, alpine and desert chunk pairs.
+  - **Screenshots** (new `__world.findBiomeBorder(a, b, minEach)`; presets can use `yaw: 'uphill'`): `mesa-close` (2560x1440), `border-desert-mesa` and `alpine-treeline` (1024x576).
+  - **Perf without vsync: not settled.** The Mac throttled under sustained GPU load in this session. Back-to-back runs got slower each time (run 3 pinned at 34 ms), and HEAD measured as slow in that state.
+
+    | Phase | Clean run | Limit |
+    |---|---|---|
+    | hover | 12.3 | 13.1 |
+    | coast | 9.0 | 10.2 |
+    | ground | 12.5 | 14.1 |
+    | flight | 11.7 | 12.4 |
+
+    The one clean run (right after a pause) was within every limit; the throttled run 2 exceeded hover (13.4) and flight (13.2). Under equal load, A3 vs HEAD measured about +3–4% at hover and coast and +10–14% at ground and flight. That was before the zero-weight group skip, which was not measured. You decided not to pursue it further. Recheck at A4, where the same limit applies, from a cool machine.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

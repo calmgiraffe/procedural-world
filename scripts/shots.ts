@@ -30,10 +30,16 @@ interface Preset {
   z?: number;
   /** ...or a location found by searching for a biome. */
   biome?: string;
+  /**
+   * ...or for a spot in the new biome set (Stage A): groups `a` and `b`
+   * (names joined by '|') each with weight >= minEach, or `a` alone.
+   */
+  border?: { a: string; b: string | null; minEach?: number };
   /** Camera height above the ground (or absolute `y`). */
   aboveGround?: number;
   y?: number;
-  yaw: number;
+  /** Degrees; 'uphill' faces uphill at a `border` search hit. */
+  yaw: number | 'uphill';
   pitch: number;
   /** Moves the camera this far back from the target along the view direction. */
   back?: number;
@@ -66,6 +72,10 @@ const PRESETS: Preset[] = [
   { name: 'walk', x: 14, z: 836, yaw: 200, pitch: -2, time: 10, mode: 'walk' },
   { name: 'walk-forest', biome: 'forest', yaw: 60, pitch: 4, time: 13, mode: 'walk' },
   { name: 'walk-beach', biome: 'beach', yaw: 140, pitch: -2, time: 16, mode: 'walk' },
+  // Stage A (new biome set).
+  { name: 'mesa-close', border: { a: 'mesa', b: null, minEach: 0.95 }, aboveGround: 25, yaw: 40, pitch: -8, back: 160, time: 15.5 },
+  { name: 'border-desert-mesa', border: { a: 'desert', b: 'mesa' }, aboveGround: 260, yaw: 30, pitch: -24, back: 600, time: 14 },
+  { name: 'alpine-treeline', border: { a: 'alpine', b: 'taiga|deciduous', minEach: 0.4 }, aboveGround: 120, yaw: 'uphill', pitch: -6, back: 900, time: 11 },
 ];
 
 function arg(name: string): string | null {
@@ -98,6 +108,7 @@ async function main(): Promise<void> {
 
     for (const preset of PRESETS) {
       if (only && !only.includes(preset.name)) continue;
+      let yaw = preset.yaw === 'uphill' ? 0 : preset.yaw;
       let x = preset.x ?? 0;
       let z = preset.z ?? 0;
       if (preset.fromSpawn) {
@@ -114,10 +125,20 @@ async function main(): Promise<void> {
         x = loc.x;
         z = loc.z;
       }
+      if (preset.border) {
+        const loc = await withWorld(page, (api, q) => api.findBiomeBorder(q.a, q.b, q.minEach), preset.border);
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no ${preset.border.a} / ${preset.border.b ?? '-'} location`);
+          continue;
+        }
+        x = loc.x;
+        z = loc.z;
+        if (preset.yaw === 'uphill') yaw = loc.uphillYaw ?? 0;
+      }
       if (preset.back) {
-        const yaw = (preset.yaw * Math.PI) / 180;
-        x += Math.sin(yaw) * preset.back;
-        z += Math.cos(yaw) * preset.back;
+        const rad = (yaw * Math.PI) / 180;
+        x += Math.sin(rad) * preset.back;
+        z += Math.cos(rad) * preset.back;
       }
       const started = Date.now();
       await withWorld(
@@ -139,7 +160,7 @@ async function main(): Promise<void> {
           z,
           y: preset.y,
           aboveGround: preset.aboveGround ?? 2,
-          yaw: preset.yaw,
+          yaw,
           pitch: preset.pitch,
           time: preset.time,
           wireframe: preset.wireframe ?? false,

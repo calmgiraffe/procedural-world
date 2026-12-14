@@ -1,4 +1,4 @@
-import { CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
+import { BIOME_TEX_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
 import { BIOMES, BIOME_ALPINE, BIOME_COUNT, BIOME_DESERT, BIOME_MARSH, BIOME_MESA, REGION_BIOME_COUNT, composeBiomeWeights } from '../src/biomes/biomes.ts';
 import { ChunkGenerator } from '../src/terrain/chunkGen.ts';
 import type { ChunkData } from '../src/terrain/chunkTypes.ts';
@@ -44,22 +44,42 @@ function sameSample(a: ChunkData, ia: number, ja: number, b: ChunkData, ib: numb
   return null;
 }
 
-test('east/west chunk border is bit-identical (heights, normals, flow, climate)', () => {
-  const a = chunk(CX, CZ);
-  const b = chunk(CX + 1, CZ);
-  for (let j = 0; j < S; j++) {
-    const diff = sameSample(a, S - 1, j, b, 0, j);
-    assert(diff === null, `row ${j}: ${diff ?? ''}`);
+const BT = BIOME_TEX_SIZE;
+
+/** Compares biome texel (ia, ja) of chunk a with (ib, jb) of chunk b, all 8 bytes, exactly. */
+function sameBiomeTexel(a: ChunkData, ia: number, ja: number, b: ChunkData, ib: number, jb: number): string | null {
+  const half = BT * BT * 4;
+  for (const t of [0, half]) {
+    for (let c = 0; c < 4; c++) {
+      const va = a.biome[t + (ja * BT + ia) * 4 + c];
+      const vb = b.biome[t + (jb * BT + ib) * 4 + c];
+      if (va !== vb) return `biome texture ${t ? 'B' : 'A'} byte ${c}: ${va} vs ${vb}`;
+    }
   }
+  return null;
+}
+
+/** Checks the east (dx = 1) or south (dz = 1) border of chunk a against its neighbour b, samples and biome texels. */
+function borderDiff(a: ChunkData, b: ChunkData, east: boolean): string | null {
+  for (let k = 0; k < S; k++) {
+    const d = east ? sameSample(a, S - 1, k, b, 0, k) : sameSample(a, k, S - 1, b, k, 0);
+    if (d !== null) return `${east ? 'row' : 'column'} ${k}: ${d}`;
+  }
+  for (let k = 0; k < BT; k++) {
+    const d = east ? sameBiomeTexel(a, BT - 1, k, b, 0, k) : sameBiomeTexel(a, k, BT - 1, b, k, 0);
+    if (d !== null) return `biome ${east ? 'row' : 'column'} ${k}: ${d}`;
+  }
+  return null;
+}
+
+test('east/west chunk border is bit-identical (heights, normals, flow, climate, biome texels)', () => {
+  const diff = borderDiff(chunk(CX, CZ), chunk(CX + 1, CZ), true);
+  assert(diff === null, diff ?? '');
 });
 
 test('north/south chunk border is bit-identical', () => {
-  const a = chunk(CX, CZ);
-  const b = chunk(CX, CZ + 1);
-  for (let i = 0; i < S; i++) {
-    const diff = sameSample(a, i, S - 1, b, i, 0);
-    assert(diff === null, `column ${i}: ${diff ?? ''}`);
-  }
+  const diff = borderDiff(chunk(CX, CZ), chunk(CX, CZ + 1), false);
+  assert(diff === null, diff ?? '');
 });
 
 test('four chunks agree on their shared corner', () => {
@@ -70,6 +90,7 @@ test('four chunks agree on their shared corner', () => {
   assert(sameSample(a, S - 1, S - 1, b, 0, S - 1) === null, 'a/b corner');
   assert(sameSample(a, S - 1, S - 1, c, S - 1, 0) === null, 'a/c corner');
   assert(sameSample(a, S - 1, S - 1, d, 0, 0) === null, 'a/d corner');
+  assert(sameBiomeTexel(a, BT - 1, BT - 1, d, 0, 0) === null, 'a/d biome corner');
 });
 
 test('erosion margin is sufficient: a wider margin changes nothing', () => {
@@ -130,14 +151,10 @@ for (const biome of [BIOME_MESA, BIOME_MARSH, BIOME_ALPINE, BIOME_DESERT]) {
   test(`${BIOMES[biome]}: chunk borders are bit-identical and a wider erosion margin changes nothing`, () => {
     const [bx, bz] = biomeChunk(biome);
     const a = chunk(bx, bz);
-    const east = chunk(bx + 1, bz);
-    const south = chunk(bx, bz + 1);
-    for (let k = 0; k < S; k++) {
-      const de = sameSample(a, S - 1, k, east, 0, k);
-      assert(de === null, `chunk ${bx},${bz} east border row ${k}: ${de ?? ''}`);
-      const ds = sameSample(a, k, S - 1, south, k, 0);
-      assert(ds === null, `chunk ${bx},${bz} south border column ${k}: ${ds ?? ''}`);
-    }
+    const de = borderDiff(a, chunk(bx + 1, bz), true);
+    assert(de === null, `chunk ${bx},${bz} east border ${de ?? ''}`);
+    const ds = borderDiff(a, chunk(bx, bz + 1), false);
+    assert(ds === null, `chunk ${bx},${bz} south border ${ds ?? ''}`);
     const wide = new ChunkGenerator(SEED, { marginOverride: gen.margin + 14 }).generate(bx, bz);
     assert(hashBytes(a.heights) === hashBytes(wide.heights), `chunk ${bx},${bz}: heights differ with a wider margin`);
     assert(hashBytes(a.normals) === hashBytes(wide.normals), `chunk ${bx},${bz}: normals/flow differ with a wider margin`);

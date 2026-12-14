@@ -1,5 +1,5 @@
 import { Group, Scene } from 'three';
-import { CHUNK_SAMPLES, ORIGIN_REBASE_DISTANCE, SEA_LEVEL } from './config.ts';
+import { BIOME_TEX_SIZE, CHUNK_SAMPLES, ORIGIN_REBASE_DISTANCE, SEA_LEVEL } from './config.ts';
 import { Engine } from './core/engine.ts';
 import { Input } from './core/input.ts';
 import { randomSeed, writeSeedToUrl, type WorldParams } from './core/params.ts';
@@ -18,7 +18,7 @@ import { DETAIL_SIZE, generateDetailTextures } from './terrain/detailTextures.ts
 import { TerrainShape } from './terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from './terrain/spawn.ts';
 import { BIOME_COUNT, BIOME_LABELS, BIOMES, biomeWeights, dominantBiome, type BiomeName } from './biomes/legacyBiomes.ts';
-import { findBiome } from './biomes/search.ts';
+import { findBiome, findBiomeBorder, parseBiomeGroup } from './biomes/search.ts';
 import { BIOMES as REGION_MAP_BIOMES, BIOME_COUNT as REGION_MAP_BIOME_COUNT } from './biomes/biomes.ts';
 import type { BiomeRegions } from './biomes/regions.ts';
 import { Environment } from './sky/environment.ts';
@@ -174,7 +174,7 @@ export class App {
    */
   private warmUpShaders(): void {
     const n = CHUNK_SAMPLES * CHUNK_SAMPLES;
-    const tex = createChunkTextures(new Float32Array(n), new Uint8Array(n * 4), new Uint8Array(n * 4));
+    const tex = createChunkTextures(new Float32Array(n), new Uint8Array(n * 4), new Uint8Array(n * 4), new Uint8Array(2 * BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4));
     const uniforms = this.terrainMaterials.chunkUniforms(tex);
     const stand = new ChunkMesh(this.grids.geometries[0], this.terrainMaterials.create(uniforms), 0, 0, 0);
     stand.customDepthMaterial = this.terrainMaterials.createDepth(uniforms);
@@ -427,6 +427,12 @@ export class App {
       findBiome: (name) => {
         if (!(BIOMES as readonly string[]).includes(name)) return null;
         return findBiome(this.shape, name as BiomeName, this.spawn.x, this.spawn.z);
+      },
+      findBiomeBorder: (a, b, minEach) => {
+        const ga = parseBiomeGroup(a);
+        const gb = b === null ? null : parseBiomeGroup(b);
+        if (!ga || (b !== null && !gb)) return null;
+        return findBiomeBorder(this.shape, ga, gb, this.spawn.x, this.spawn.z, minEach);
       },
       biomeWeightsAt: (x, z) => {
         const w = this.biomeWeightsAt(x, z);

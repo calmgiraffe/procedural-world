@@ -15,8 +15,8 @@ import {
   Vector4,
   type IUniform,
 } from 'three';
-import { CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES } from '../config.ts';
-import { biomeGlsl } from '../biomes/legacyBiomes.ts';
+import { BIOME_TEX_SIZE, CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES } from '../config.ts';
+import { biomeGlsl } from '../biomes/biomes.ts';
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { DETAIL_LAYER_COUNT } from './detailTextures.ts';
@@ -31,10 +31,13 @@ export interface ChunkTextures {
   height: DataTexture;
   normal: DataTexture;
   climate: DataTexture;
+  /** Region biome weights: biomes 0-3 and 4-7 (see ChunkData.biome). */
+  biomeA: DataTexture;
+  biomeB: DataTexture;
 }
 
-function byteTexture(data: Uint8Array): DataTexture {
-  const t = new DataTexture(data, CHUNK_SAMPLES, CHUNK_SAMPLES, RGBAFormat, UnsignedByteType);
+function byteTexture(data: Uint8Array, size: number = CHUNK_SAMPLES): DataTexture {
+  const t = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType);
   t.minFilter = LinearFilter;
   t.magFilter = LinearFilter;
   t.generateMipmaps = false;
@@ -43,20 +46,29 @@ function byteTexture(data: Uint8Array): DataTexture {
 }
 
 /** Wraps a chunk's arrays as GPU textures (no copies on the CPU side). */
-export function createChunkTextures(heights: Float32Array, normals: Uint8Array, climate: Uint8Array): ChunkTextures {
+export function createChunkTextures(heights: Float32Array, normals: Uint8Array, climate: Uint8Array, biome: Uint8Array): ChunkTextures {
   const height = new DataTexture(heights, CHUNK_SAMPLES, CHUNK_SAMPLES, RedFormat, FloatType);
   height.internalFormat = 'R32F';
   height.minFilter = NearestFilter;
   height.magFilter = NearestFilter;
   height.generateMipmaps = false;
   height.needsUpdate = true;
-  return { height, normal: byteTexture(normals), climate: byteTexture(climate) };
+  const half = BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4;
+  return {
+    height,
+    normal: byteTexture(normals),
+    climate: byteTexture(climate),
+    biomeA: byteTexture(biome.subarray(0, half), BIOME_TEX_SIZE),
+    biomeB: byteTexture(biome.subarray(half, 2 * half), BIOME_TEX_SIZE),
+  };
 }
 
 export function disposeChunkTextures(t: ChunkTextures): void {
   t.height.dispose();
   t.normal.dispose();
   t.climate.dispose();
+  t.biomeA.dispose();
+  t.biomeB.dispose();
 }
 
 /** Terrain-specific uniforms shared by every chunk material. */
@@ -71,6 +83,10 @@ const DEFINES = {
   CELL_SIZE_F: CELL_SIZE.toFixed(1),
   TEMP_MIN: TEMP_MIN.toFixed(1),
   TEMP_MAX: TEMP_MAX.toFixed(1),
+  // Maps the chunk texel-centre uv (CHUNK_SAMPLES texels) to the biome
+  // textures' texel-centre uv (BIOME_TEX_SIZE texels over the same span).
+  BIOME_UV_SCALE: ((CHUNK_SAMPLES / CHUNK_CELLS) * ((BIOME_TEX_SIZE - 1) / BIOME_TEX_SIZE)).toFixed(9),
+  BIOME_UV_OFFSET: ((0.5 - (0.5 / CHUNK_CELLS) * (BIOME_TEX_SIZE - 1)) / BIOME_TEX_SIZE).toFixed(9),
   // Distant trees shrink away over the last part of their range; the
   // terrain's canopy tint fades in over the same span.
   TREE_FADE_START: (MAX_VEGETATION_DISTANCE * (1 - 2 * FADE_FRACTION)).toFixed(1),
@@ -111,6 +127,8 @@ export interface ChunkUniforms {
   uHeight: IUniform<DataTexture>;
   uNormal: IUniform<DataTexture>;
   uClimate: IUniform<DataTexture>;
+  uBiomeA: IUniform<DataTexture>;
+  uBiomeB: IUniform<DataTexture>;
   uLod: IUniform<Vector4>;
   uEdge: IUniform<Vector4>;
 }
@@ -144,6 +162,8 @@ export class TerrainMaterials {
       uHeight: { value: tex.height },
       uNormal: { value: tex.normal },
       uClimate: { value: tex.climate },
+      uBiomeA: { value: tex.biomeA },
+      uBiomeB: { value: tex.biomeB },
       uLod: { value: new Vector4(1, 0, 5, 0) },
       uEdge: { value: new Vector4(1, 1, 1, 1) },
     };

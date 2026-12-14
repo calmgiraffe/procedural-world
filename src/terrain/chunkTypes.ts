@@ -18,10 +18,17 @@ export interface ChunkData {
   normals: Uint8Array;
   /**
    * CHUNK_SAMPLES^2 x RGBA8:
-   *  R = sea-level temperature (TEMP_MIN..TEMP_MAX), G = moisture,
-   *  B = forest clumping, A = macro colour variation.
+   *  R = sea-level temperature from the region map (TEMP_MIN..TEMP_MAX),
+   *  G = moisture, B = forest clumping, A = macro colour variation.
    */
   climate: Uint8Array;
+  /**
+   * Region biome weights, BIOME_TEX_SIZE^2 texels every BIOME_TEX_SPACING m,
+   * as two RGBA8 textures one after the other: biomes 0-3, then 4-7. A
+   * texel's 8 bytes sum to 255 (see `quantizeRegionWeights`). The ocean,
+   * coast and alpine overlays are computed per pixel in the shader.
+   */
+  biome: Uint8Array;
   minHeight: number;
   maxHeight: number;
   /** Placed plants and rocks (see vegetation/placement.ts). */
@@ -31,7 +38,7 @@ export interface ChunkData {
 }
 
 export function chunkTransferables(d: ChunkData): ArrayBuffer[] {
-  return [d.heights.buffer, d.normals.buffer, d.climate.buffer, d.vegetation.instances.buffer] as ArrayBuffer[];
+  return [d.heights.buffer, d.normals.buffer, d.climate.buffer, d.biome.buffer, d.vegetation.instances.buffer] as ArrayBuffer[];
 }
 
 /** Packs signed normal components / erosion deltas into bytes. */

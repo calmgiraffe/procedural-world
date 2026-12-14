@@ -170,6 +170,8 @@ export class ChunkManager {
       this.renderer.initTexture(chunk.textures.height);
       this.renderer.initTexture(chunk.textures.normal);
       this.renderer.initTexture(chunk.textures.climate);
+      this.renderer.initTexture(chunk.textures.biomeA);
+      this.renderer.initTexture(chunk.textures.biomeB);
       this.chunks.set(key, chunk);
       this.root.add(chunk.mesh);
       this.onChunkAdded?.(chunk);

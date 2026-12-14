@@ -53,6 +53,8 @@ export interface BiomeLocation {
   x: number;
   z: number;
   height: number;
+  /** Camera yaw (degrees) that looks uphill at this spot, where the search computes it. */
+  uphillYaw?: number;
 }
 
 export interface WorldDebugApi {
@@ -70,6 +72,11 @@ export interface WorldDebugApi {
   /** Simulates a held key (by `KeyboardEvent.code`). */
   setKey(code: string, down: boolean): void;
   findBiome(name: string): BiomeLocation | null;
+  /**
+   * Nearest land where two groups of the new biome set (names joined by '|')
+   * each have weight >= minEach; with `b` null, where group `a` has.
+   */
+  findBiomeBorder(a: string, b: string | null, minEach?: number): BiomeLocation | null;
   /** Weights of the new biome set (Stage A region map plus overlays) by name; they sum to 1. */
   biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;

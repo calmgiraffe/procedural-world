@@ -13,6 +13,10 @@ export const CHUNK_CELLS = 128;
 export const CELL_SIZE = CHUNK_SIZE / CHUNK_CELLS;
 /** Height samples per chunk edge (border samples are shared with neighbours). */
 export const CHUNK_SAMPLES = CHUNK_CELLS + 1;
+/** Spacing of the per-chunk biome weight textures (8 m). */
+export const BIOME_TEX_SPACING = 8;
+/** Biome weight texels per chunk edge (border texels are shared with neighbours). */
+export const BIOME_TEX_SIZE = CHUNK_SIZE / BIOME_TEX_SPACING + 1;
 
 export const SEA_LEVEL = 0;
 

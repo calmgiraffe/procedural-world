@@ -1,4 +1,6 @@
-import { CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES } from '../config.ts';
+import { BIOME_TEX_SIZE, BIOME_TEX_SPACING, CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES, CHUNK_SIZE } from '../config.ts';
+import { REGION_BIOME_COUNT, REGION_TEXTURES, quantizeRegionWeights } from '../biomes/biomes.ts';
+import type { BiomeRegions } from '../biomes/regions.ts';
 import { deriveSeed } from '../core/rng.ts';
 import { TerrainShape } from './heightfield.ts';
 import { EROSION, Eroder, erosionMargin, type ErosionParams } from './erosion.ts';
@@ -85,6 +87,8 @@ export class ChunkGenerator {
       }
     }
     this.shape.fillClimate(cx * CHUNK_CELLS, cz * CHUNK_CELLS, S, S, climate);
+    const biome = new Uint8Array(REGION_TEXTURES * BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4);
+    fillBiomeTextures(this.shape.regions, cx, cz, biome);
     const vegetation = placeVegetation(this.seed, cx, cz, heights, normals, climate);
 
     return {
@@ -94,6 +98,7 @@ export class ChunkGenerator {
       heights,
       normals,
       climate,
+      biome,
       minHeight,
       maxHeight,
       vegetation,
@@ -104,5 +109,24 @@ export class ChunkGenerator {
   /** Read access to the padded working grid of the last generated chunk. */
   get paddedHeights(): { data: Float32Array; size: number; margin: number } {
     return { data: this.work, size: this.size, margin: this.margin };
+  }
+}
+
+const regionScratch = new Float64Array(REGION_BIOME_COUNT);
+
+/**
+ * Region weight textures of chunk (cx, cz) (see `ChunkData.biome`). Texels
+ * sit at exact world positions shared with the neighbouring chunks, so the
+ * border texels are bit-identical.
+ */
+export function fillBiomeTextures(regions: BiomeRegions, cx: number, cz: number, out: Uint8Array): void {
+  const N = BIOME_TEX_SIZE;
+  const second = N * N * 4;
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      regions.regionWeightsAt(cx * CHUNK_SIZE + i * BIOME_TEX_SPACING, cz * CHUNK_SIZE + j * BIOME_TEX_SPACING, regionScratch);
+      const o = (j * N + i) * 4;
+      quantizeRegionWeights(regionScratch, out, o, second + o);
+    }
   }
 }

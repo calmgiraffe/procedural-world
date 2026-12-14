@@ -10,7 +10,9 @@
  * An overlay takes its share first and the region biomes split the rest, so
  * the full weights are >= 0 and sum to 1.
  *
- * Pure module: the CPU uses it now; A3 adds the GLSL twin for the shaders.
+ * Pure module. `biomeGlsl()` emits the GLSL twin of `composeBiomeWeights`
+ * and the material table from the same constants, so the terrain shader
+ * and the CPU agree.
  */
 import { smoothstep } from '../noise/fbm.ts';
 
@@ -117,4 +119,281 @@ export function dominantBiome(weights: Float64Array, count: number = BIOME_COUNT
   let best = 0;
   for (let k = 1; k < count; k++) if (weights[k] > weights[best]) best = k;
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// Region weight textures
+// ---------------------------------------------------------------------------
+
+/**
+ * Region weights at one texel are stored as 8 bytes, in two RGBA8 textures:
+ * region biome k is channel k % 4 of texture k / 4.
+ */
+export const REGION_TEXTURES = 2;
+
+/**
+ * Quantises region weights (REGION_BIOME_COUNT, >= 0, sum 1) to bytes that
+ * sum to exactly 255, each within 1 of weight x 255: every weight is rounded
+ * down, then the bytes still missing go to the largest remainders (ties to
+ * the lower index). Biomes 0-3 go to out[o0 .. o0 + 3], 4-7 to out[o1 .. o1 + 3].
+ */
+export function quantizeRegionWeights(w: Float64Array, out: Uint8Array, o0: number, o1: number): void {
+  let missing = 255;
+  let bumped = 0;
+  for (let k = 0; k < REGION_BIOME_COUNT; k++) {
+    const v = w[k] * 255;
+    const b = v <= 0 ? 0 : v >= 255 ? 255 : Math.floor(v);
+    out[(k < 4 ? o0 : o1) + (k & 3)] = b;
+    missing -= b;
+  }
+  while (missing > 0) {
+    let best = -1;
+    let bestFrac = -1;
+    for (let k = 0; k < REGION_BIOME_COUNT; k++) {
+      if (bumped & (1 << k)) continue;
+      const frac = w[k] * 255 - out[(k < 4 ? o0 : o1) + (k & 3)];
+      if (frac > bestFrac) {
+        bestFrac = frac;
+        best = k;
+      }
+    }
+    if (best < 0) break;
+    bumped |= 1 << best;
+    out[(best < 4 ? o0 : o1) + (best & 3)]++;
+    missing--;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Materials (terrain shader)
+// ---------------------------------------------------------------------------
+
+type Rgb = readonly [number, number, number];
+
+/**
+ * How a biome's ground looks. Colours are linear albedo. The ground mixes
+ * three layers (grass, dirt, sand) by their amounts with height-based
+ * blending; rock takes over on slopes. Snow is not per biome: it caps alpine
+ * ground by altitude temperature (SNOW).
+ */
+export interface BiomeMaterial {
+  grass: Rgb;
+  grassAmount: number;
+  /** Soil, leaf or needle litter, scree, mud. */
+  dirt: Rgb;
+  dirtAmount: number;
+  sand: Rgb;
+  sandAmount: number;
+  rock: Rgb;
+  /** Slope (1 − normal.y) around which rock takes over. */
+  rockSlope: number;
+  /** Tree cover 0..1 as seen from afar, and its colour. A4's tree placement should match the density. */
+  canopy: Rgb;
+  canopyDensity: number;
+}
+
+const GREY_ROCK: Rgb = [0.24, 0.225, 0.21];
+const COLD_ROCK: Rgb = [0.2, 0.205, 0.215];
+
+export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
+  grassland: {
+    grass: [0.12, 0.21, 0.04], grassAmount: 1,
+    dirt: [0.2, 0.14, 0.085], dirtAmount: 0.06,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: GREY_ROCK, rockSlope: 0.34,
+    canopy: [0.05, 0.105, 0.03], canopyDensity: 0.04,
+  },
+  deciduous: {
+    grass: [0.085, 0.16, 0.03], grassAmount: 0.75,
+    dirt: [0.19, 0.12, 0.06], dirtAmount: 0.45,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: GREY_ROCK, rockSlope: 0.34,
+    canopy: [0.05, 0.1, 0.028], canopyDensity: 0.85,
+  },
+  taiga: {
+    grass: [0.06, 0.1, 0.04], grassAmount: 0.65,
+    dirt: [0.13, 0.1, 0.07], dirtAmount: 0.45,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: COLD_ROCK, rockSlope: 0.32,
+    canopy: [0.025, 0.055, 0.035], canopyDensity: 0.8,
+  },
+  tundra: {
+    grass: [0.22, 0.21, 0.11], grassAmount: 0.75,
+    dirt: [0.17, 0.15, 0.12], dirtAmount: 0.35,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: COLD_ROCK, rockSlope: 0.3,
+    canopy: [0.03, 0.06, 0.035], canopyDensity: 0.06,
+  },
+  desert: {
+    grass: [0.3, 0.26, 0.12], grassAmount: 0.05,
+    dirt: [0.42, 0.28, 0.16], dirtAmount: 0.15,
+    sand: [0.66, 0.46, 0.27], sandAmount: 1,
+    rock: [0.42, 0.28, 0.17], rockSlope: 0.24,
+    canopy: [0.1, 0.1, 0.05], canopyDensity: 0,
+  },
+  mesa: {
+    grass: [0.28, 0.22, 0.1], grassAmount: 0.08,
+    dirt: [0.42, 0.18, 0.09], dirtAmount: 0.7,
+    sand: [0.58, 0.32, 0.17], sandAmount: 0.5,
+    // Banded by height in the shader (MESA_BANDS).
+    rock: [0.45, 0.22, 0.12], rockSlope: 0.22,
+    canopy: [0.08, 0.09, 0.04], canopyDensity: 0.01,
+  },
+  marsh: {
+    grass: [0.1, 0.15, 0.05], grassAmount: 0.8,
+    // Mud; the shader also darkens wet ground near the water and gives it a sheen.
+    dirt: [0.1, 0.085, 0.06], dirtAmount: 0.6,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: GREY_ROCK, rockSlope: 0.34,
+    canopy: [0.05, 0.09, 0.03], canopyDensity: 0.12,
+  },
+  rainforest: {
+    grass: [0.06, 0.17, 0.035], grassAmount: 0.8,
+    dirt: [0.13, 0.08, 0.045], dirtAmount: 0.4,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: [0.2, 0.2, 0.17], rockSlope: 0.36,
+    canopy: [0.035, 0.1, 0.025], canopyDensity: 0.95,
+  },
+  alpine: {
+    grass: [0.13, 0.15, 0.07], grassAmount: 0.55,
+    dirt: [0.2, 0.19, 0.17], dirtAmount: 0.45,
+    sand: [0.45, 0.37, 0.24], sandAmount: 0,
+    rock: COLD_ROCK, rockSlope: 0.28,
+    canopy: [0.03, 0.06, 0.035], canopyDensity: 0.012,
+  },
+  coast: {
+    grass: [0.14, 0.19, 0.06], grassAmount: 0.12,
+    dirt: [0.2, 0.14, 0.085], dirtAmount: 0,
+    // Wet near the waterline (shader).
+    sand: [0.45, 0.37, 0.24], sandAmount: 1,
+    rock: [0.25, 0.235, 0.22], rockSlope: 0.34,
+    canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+  },
+  ocean: {
+    grass: [0.14, 0.19, 0.06], grassAmount: 0,
+    dirt: [0.16, 0.14, 0.1], dirtAmount: 0.25,
+    sand: [0.3, 0.27, 0.2], sandAmount: 1,
+    rock: [0.22, 0.21, 0.2], rockSlope: 0.34,
+    canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+  },
+};
+
+/** Snow on alpine ground: fades in as the altitude temperature drops across this range (°C). */
+export const SNOW = { t: [-3, 1] } as const;
+
+/** Mesa rock and soil bands: colours cycled by height (m per band) with a little wobble. */
+export const MESA_BANDS = {
+  colors: [
+    [0.5, 0.22, 0.11],
+    [0.56, 0.42, 0.29],
+    [0.36, 0.16, 0.1],
+    [0.64, 0.36, 0.19],
+  ] as readonly Rgb[],
+  spacing: 2.6,
+} as const;
+
+function f(v: number): string {
+  return Number.isInteger(v) ? `${v}.0` : `${v}`;
+}
+
+function vec(v: readonly number[]): string {
+  return `vec${v.length}(${v.map((x) => f(Number(x.toPrecision(5)))).join(', ')})`;
+}
+
+/** GLSL name of the channel holding region biome k: `rA.x` .. `rB.w`. */
+function regionChannel(k: number): string {
+  return `${k < 4 ? 'rA' : 'rB'}.${'xyzw'[k & 3]}`;
+}
+
+/**
+ * One material parameter (a vec4 per biome) as the 3 matrices the shader
+ * blends with: region biomes 0-3, 4-7, then the overlays (alpine, coast,
+ * ocean). Matrix columns are biomes, so `M * weights` is the blend.
+ */
+function paramMatrices(name: string, param: (m: BiomeMaterial) => readonly number[]): string {
+  const cols = (from: number, to: number): string => BIOMES.slice(from, to).map((b) => vec(param(BIOME_MATERIALS[b]))).join(',\n  ');
+  return `const mat4 ${name}_A = mat4(\n  ${cols(0, 4)});
+const mat4 ${name}_B = mat4(\n  ${cols(4, 8)});
+const mat3x4 ${name}_O = mat3x4(\n  ${cols(8, 11)});
+`;
+}
+
+const premultiplied = (c: Rgb, a: number): number[] => [c[0] * a, c[1] * a, c[2] * a, a];
+
+/**
+ * GLSL twin of `composeBiomeWeights` plus the material table. Defines
+ *   void biomeWeights(vec4 rA, vec4 rB, float t0, float h, float slope, out vec4 wA, out vec4 wB, out vec3 wO)
+ * with rA/rB the region weights (biomes 0-3, 4-7) and wO = (alpine, coast,
+ * ocean), and BiomeParams biomeParams(wA, wB, wO, wOg) to blend the
+ * material parameters. Parameters (premultiplied by their amount where noted):
+ *   GRASS, DIRT, SAND  (rgb × amount, amount)
+ *   ROCK               (rgb, rockSlope)
+ *   CANOPY             (rgb × density, density)
+ * and a fallback colour per layer (*_DEFAULT) for where no biome uses it.
+ */
+export function biomeGlsl(): string {
+  const o = OVERLAYS;
+  if (BIOMES[BIOME_ALPINE + 1] !== 'coast' || BIOME_OCEAN !== BIOME_COUNT - 1 || BIOME_ALPINE !== REGION_BIOME_COUNT) {
+    throw new Error('biomeGlsl: overlay order changed');
+  }
+  const bands = MESA_BANDS.colors.map((c, k) => `const vec3 MESA_BAND_${k} = ${vec(c)};`).join('\n');
+  return `
+const float LAPSE_RATE = ${f(o.lapseRate)};
+float temperatureAt(float t0, float h) { return t0 - LAPSE_RATE * max(h, 0.0); }
+void biomeWeights(vec4 rA, vec4 rB, float t0, float h, float slope, out vec4 wA, out vec4 wB, out vec3 wO) {
+  float marsh = ${regionChannel(BIOME_MARSH)};
+  float ocean = (1.0 - smoothstep(${f(o.oceanH[0])}, ${f(o.oceanH[1])}, h)) * (1.0 - marsh * smoothstep(${f(o.marshPoolH[0])}, ${f(o.marshPoolH[1])}, h));
+  float top = ${f(o.coastTopGentle)} + ${f(o.coastTopSteep - o.coastTopGentle)} * smoothstep(${f(o.coastSlope[0])}, ${f(o.coastSlope[1])}, slope);
+  float coast = (1.0 - ocean) * (1.0 - smoothstep(top - ${f(o.coastFade)}, top, h)) * (1.0 - marsh);
+  float land = 1.0 - ocean - coast;
+  float t = temperatureAt(t0, h);
+  float alpine = (1.0 - smoothstep(${f(o.alpineT[0])}, ${f(o.alpineT[1])}, t)) * smoothstep(${f(o.alpineH[0])}, ${f(o.alpineH[1])}, h);
+  float rest = land * (1.0 - alpine);
+  wA = rest * rA;
+  wB = rest * rB;
+  wO = vec3(land * alpine, coast, ocean);
+}
+${paramMatrices('GRASS', (m) => premultiplied(m.grass, m.grassAmount))}
+${paramMatrices('DIRT', (m) => premultiplied(m.dirt, m.dirtAmount))}
+${paramMatrices('SAND', (m) => premultiplied(m.sand, m.sandAmount))}
+${paramMatrices('ROCK', (m) => [...m.rock, m.rockSlope])}
+${paramMatrices('CANOPY', (m) => premultiplied(m.canopy, m.canopyDensity))}
+struct BiomeParams { vec4 grass; vec4 dirt; vec4 sand; vec4 rock; vec4 canopy; };
+// Blends every material parameter. The ground layers use wOg (the overlays
+// with snow-covered alpine ground removed); rock and canopy use wO. Groups
+// with no weight are skipped: most pixels lie in one temperature class and
+// away from the overlays, so whole warps skip them together.
+BiomeParams biomeParams(vec4 wA, vec4 wB, vec3 wO, vec3 wOg) {
+  BiomeParams p = BiomeParams(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+  if (any(greaterThan(wA, vec4(0.0)))) {
+    p.grass = GRASS_A * wA;
+    p.dirt = DIRT_A * wA;
+    p.sand = SAND_A * wA;
+    p.rock = ROCK_A * wA;
+    p.canopy = CANOPY_A * wA;
+  }
+  if (any(greaterThan(wB, vec4(0.0)))) {
+    p.grass += GRASS_B * wB;
+    p.dirt += DIRT_B * wB;
+    p.sand += SAND_B * wB;
+    p.rock += ROCK_B * wB;
+    p.canopy += CANOPY_B * wB;
+  }
+  if (any(greaterThan(wO, vec3(0.0)))) {
+    p.grass += GRASS_O * wOg;
+    p.dirt += DIRT_O * wOg;
+    p.sand += SAND_O * wOg;
+    p.rock += ROCK_O * wO;
+    p.canopy += CANOPY_O * wO;
+  }
+  return p;
+}
+const vec3 GRASS_DEFAULT = ${vec(BIOME_MATERIALS.grassland.grass)};
+const vec3 DIRT_DEFAULT = ${vec(BIOME_MATERIALS.grassland.dirt)};
+const vec3 SAND_DEFAULT = ${vec(BIOME_MATERIALS.coast.sand)};
+const vec3 CANOPY_DEFAULT = ${vec(BIOME_MATERIALS.grassland.canopy)};
+const vec2 SNOW_T = ${vec(SNOW.t)};
+const float MESA_BAND_SPACING = ${f(MESA_BANDS.spacing)};
+${bands}
+`;
 }

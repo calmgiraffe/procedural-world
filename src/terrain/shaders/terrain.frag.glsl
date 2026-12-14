@@ -1,10 +1,13 @@
 // Terrain surface: biome-driven material mix with slope/height blending,
 // triplanar rock, detail normals and distance fading.
 // Prepended by TerrainMaterials: three's common/shadow chunks, the
-// atmosphere + world lighting helpers, and biomeWeights() (biome table).
+// atmosphere + world lighting helpers, and biomeGlsl() from biomes.ts
+// (biomeWeights(), biomeParams() and the material matrices).
 
 uniform sampler2D uNormal;
 uniform sampler2D uClimate;
+uniform sampler2D uBiomeA;
+uniform sampler2D uBiomeB;
 uniform highp sampler2DArray uDetail;
 uniform vec4 uLod;
 uniform float uWireTint;
@@ -27,6 +30,24 @@ void writeColor(vec3 c) {
   gl_FragColor = vec4(c, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+}
+
+// A layer's colour from its premultiplied blend (rgb x amount, amount);
+// where no biome uses the layer, the fallback colour.
+vec3 layerColor(vec4 p, vec3 fallback) {
+  return (p.rgb + fallback * 0.02) / (p.a + 0.02);
+}
+
+// Mesa strata: colour bands cycling with height (in band units), fading to
+// their average where a pixel spans more than about one band.
+vec3 mesaBands(float h, float bandStep) {
+  float y = h / MESA_BAND_SPACING;
+  float a = smoothstep(-0.3, 0.3, sin(y * 6.2832));
+  float b = smoothstep(-0.2, 0.4, sin(y * 2.17 + 1.3));
+  float c = smoothstep(-0.5, 0.5, sin(y * 0.61 + 0.4));
+  vec3 col = mix(mix(MESA_BAND_0, MESA_BAND_1, a), mix(MESA_BAND_2, MESA_BAND_3, b), c);
+  vec3 avg = (MESA_BAND_0 + MESA_BAND_1 + MESA_BAND_2 + MESA_BAND_3) * 0.25;
+  return mix(col, avg, smoothstep(0.15, 0.6, bandStep));
 }
 
 // Height-based blend of four weighted materials: the "taller" detail wins at
@@ -74,21 +95,37 @@ void main() {
   float erosion = nt.a * 2.0 - 1.0;
   vec4 cl = texture2D(uClimate, vUv);
   float t0 = mix(TEMP_MIN, TEMP_MAX, cl.r);
-  float moist = cl.g;
   float forestC = cl.b;
   float variation = cl.a;
   float h = vWorldPos.y;
   float slope = 1.0 - N.y;
+
+  // Biome weights: region biomes from the chunk's 8 m textures, overlays
+  // (alpine, coast, ocean) per pixel, exactly as composeBiomeWeights.
+  vec2 bUv = vUv * BIOME_UV_SCALE + BIOME_UV_OFFSET;
+  vec4 wA;
+  vec4 wB;
+  vec3 wO;
+  biomeWeights(texture2D(uBiomeA, bUv), texture2D(uBiomeB, bUv), t0, h, slope, wA, wB, wO);
+  float mesaW = wB.y;
+  float marshW = wB.z;
+  // Snow caps alpine ground above the snow line, in place of its ground layers.
+  float snowLine = wO.x * (1.0 - smoothstep(SNOW_T.x, SNOW_T.y, temperatureAt(t0, h)));
+  vec3 wOg = vec3(wO.x - snowLine, wO.yz);
+  BiomeParams bp = biomeParams(wA, wB, wO, wOg);
+  vec4 pGrass = bp.grass;
+  vec4 pDirt = bp.dirt;
+  vec4 pSand = bp.sand;
+  vec4 pRock = bp.rock;
+  vec4 pCanopy = bp.canopy;
+  // Derivatives must be taken outside the branches below.
+  float bandStep = fwidth(h) / MESA_BAND_SPACING;
 
   // Render space is world space shifted by a multiple of 1024 m (floating
   // origin), and every texture tiles at a size dividing 1024 m, so render-space
   // coordinates sample them seamlessly.
   vec3 wp = vWorldPos;
   float near = 1.0 - smoothstep(150.0, 700.0, dist);
-
-  vec4 wA; // ocean, beach, grassland, forest
-  vec4 wB; // desert, tundra, snow, -
-  biomeWeights(t0, moist, forestC, h, slope, wA, wB);
 
   // Large-scale breakup noise (smooth drift layer at 256 m).
   float macro = texture(uDetail, vec3(wp.xz / 256.0, L_SNOW)).a;
@@ -112,32 +149,25 @@ void main() {
     tSnow = mix(FLAT, texture(uDetail, vec3(wp.xz / 16.0, L_SNOW)), detailW);
   }
 
-  float grassW = wA.z + wA.w * 0.75 + wB.y * 0.7 + wB.x * 0.12;
-  float dirtW = wA.w * (0.08 + 0.35 * smoothstep(0.55, 0.85, forestC + (macro - 0.5) * 0.3))
-              + wB.y * 0.3 + smoothstep(0.35, 0.8, flow) * 0.7 + smoothstep(0.1, 0.5, erosion) * 0.9;
-  float sandW = wA.x + wA.y + wB.x * 0.88;
-  float snowW = wB.z * (1.0 - smoothstep(0.45, 0.62, slope));
+  // Litter and soil patches follow the forest clumping; runoff and erosion expose dirt everywhere.
+  float patches = 0.25 + 1.5 * smoothstep(0.45, 0.85, forestC + (macro - 0.5) * 0.3);
+  float grassW = pGrass.a;
+  float dirtW = 0.02 + pDirt.a * patches + smoothstep(0.35, 0.8, flow) * 0.7 + smoothstep(0.1, 0.5, erosion) * 0.9;
+  float sandW = pSand.a;
+  float snowW = snowLine * (1.0 - smoothstep(0.45, 0.62, slope));
   // Snow line breakup.
   snowW *= smoothstep(0.2, 0.5, snowW + (macro - 0.5) * 0.6);
   vec4 gw = heightBlend(vec4(grassW, dirtW, sandW, snowW), vec4(tGrass.a, tDirt.a, tSand.a, tSnow.a));
 
   // Biome colours.
-  vec3 grassLush = vec3(0.105, 0.20, 0.035);
-  vec3 grassForest = vec3(0.075, 0.15, 0.03);
-  vec3 grassTundra = vec3(0.22, 0.21, 0.11);
-  vec3 grassDry = vec3(0.36, 0.30, 0.13);
-  float landSum = max(wA.z + wA.w + wB.y + wB.x, 1e-3);
-  vec3 grassCol = (grassLush * wA.z + grassForest * wA.w + grassTundra * wB.y + grassDry * wB.x) / landSum;
-  grassCol = mix(grassCol, grassDry, (1.0 - smoothstep(0.3, 0.55, moist)) * 0.6);
+  vec3 grassCol = layerColor(pGrass, GRASS_DEFAULT);
   grassCol *= 0.8 + 0.4 * variation;
   grassCol = mix(grassCol, grassCol * vec3(1.15, 1.05, 0.7), macro2 * 0.6);
-
-  vec3 dirtCol = vec3(0.20, 0.14, 0.085) * mix(1.0, 0.6, smoothstep(0.4, 0.9, flow));
-  float sandSum = max(wA.x + wA.y + wB.x, 1e-3);
-  vec3 sandCol = (vec3(0.30, 0.27, 0.20) * wA.x + vec3(0.45, 0.37, 0.24) * wA.y + vec3(0.66, 0.46, 0.27) * wB.x) / sandSum;
+  vec3 dirtCol = layerColor(pDirt, DIRT_DEFAULT) * mix(1.0, 0.6, smoothstep(0.4, 0.9, flow));
+  vec3 sandCol = layerColor(pSand, SAND_DEFAULT);
   // Wet sand right at the waterline.
   float wet = 1.0 - smoothstep(0.2, 1.4, h);
-  sandCol *= mix(1.0, 0.62, wet * wA.y);
+  sandCol *= mix(1.0, 0.62, wet * wO.y);
   vec3 snowCol = vec3(0.86, 0.89, 0.94);
 
   vec3 groundAlb = grassCol * gw.x * mix(1.0, tGrass.b * 2.0, near)
@@ -149,10 +179,10 @@ void main() {
   vec3 groundN = normalize(vec3(N.x + gdn.x * near, N.y, N.z + gdn.y * near));
 
   // --- rock (triplanar) ---
-  float rockSlope = mix(0.34, 0.24, wB.x) + (macro - 0.5) * 0.14;
+  float rockSlope = pRock.a + (macro - 0.5) * 0.14;
   float rockW = smoothstep(rockSlope - 0.07, rockSlope + 0.07, slope);
   rockW = max(rockW, smoothstep(-0.25, -0.7, erosion) * 0.6);
-  rockW *= 1.0 - wA.x * 0.8;
+  rockW *= 1.0 - wO.z * 0.8;
 
   vec3 albedo = groundAlb;
   vec3 Nf = groundN;
@@ -183,9 +213,9 @@ void main() {
     float rockAlbMod = rx.b * bw.x + ry.b * bw.y + rz.b * bw.z;
     float rockH = rx.a * bw.x + ry.a * bw.y + rz.a * bw.z;
 
-    vec3 rockCol = vec3(0.24, 0.225, 0.21);
-    rockCol = mix(rockCol, vec3(0.42, 0.26, 0.16), wB.x);
-    rockCol = mix(rockCol, vec3(0.20, 0.205, 0.215), wB.z + wB.y * 0.5);
+    // Mesa rock shows its strata: its share of the blend is banded by height.
+    vec3 rockCol = pRock.rgb;
+    if (mesaW > 0.002) rockCol += mesaW * (mesaBands(h + (macro - 0.5) * 6.0, bandStep) - ROCK_B[1].rgb);
     rockCol *= (0.75 + 0.5 * macro) * (0.8 + 0.4 * big * 2.0 - 0.4);
     vec3 rockAlb = rockCol * mix(1.0, rockAlbMod * 2.0, near);
 
@@ -197,24 +227,27 @@ void main() {
     float bg = max(gv - m, 0.0);
     float tr = br / max(br + bg, 1e-4);
     // Snow settles on rock ledges that aren't too steep.
-    float snowOnRock = wB.z * (1.0 - smoothstep(0.5, 0.75, slope)) * smoothstep(0.35, 0.7, rockH + rockN.y * 0.4);
+    float snowOnRock = snowLine * (1.0 - smoothstep(0.5, 0.75, slope)) * smoothstep(0.35, 0.7, rockH + rockN.y * 0.4);
     rockAlb = mix(rockAlb, snowCol, snowOnRock);
     albedo = mix(groundAlb, rockAlb, tr);
     Nf = normalize(mix(groundN, rockN, tr));
     cavity = mix(groundH, rockH, tr);
   }
 
+  // Marsh ground near the water is dark and wet.
+  float marshWet = marshW * (1.0 - smoothstep(0.35, 1.1, h));
+  albedo *= mix(1.0, 0.55, marshWet);
+
   // --- woodland ---
-  // Mirrors the tree placement odds (vegetation/placement.ts). Under trees
-  // the floor is shaded; past the trees' draw distance the canopy itself
-  // takes over, with its colour and self-shadowing.
+  // Tree cover per biome (BIOME_MATERIALS.canopyDensity). Under trees the
+  // floor is shaded; past the trees' draw distance the canopy itself takes
+  // over, with its colour and self-shadowing.
   float clearing = 0.45 + 0.55 * smoothstep(0.2, 0.65, variation);
-  float treeOdds = (wA.w * 0.85 * clearing + wA.z * 0.03 + wB.y * 0.09 + wB.z * 0.012)
+  float treeOdds = pCanopy.a * clearing
                  * (1.0 - smoothstep(0.2, 0.34, slope)) * (1.0 - smoothstep(0.45, 0.8, flow)) * step(1.8, h);
   float canopy = clamp(treeOdds * 1.1, 0.0, 1.0);
   float canopyFar = canopy * smoothstep(TREE_FADE_START, TREE_FADE_END, dist);
-  float cold = max(1.0 - smoothstep(6.0, 14.0, temperatureAt(t0, h)), step(0.5, wB.y + wB.z));
-  vec3 canopyCol = mix(vec3(0.05, 0.105, 0.03), vec3(0.03, 0.065, 0.03), cold);
+  vec3 canopyCol = layerColor(pCanopy, CANOPY_DEFAULT);
   albedo = mix(albedo * mix(1.0, 0.82, canopy), canopyCol, canopyFar);
   Nf = normalize(mix(Nf, N, canopyFar));
 
@@ -228,10 +261,11 @@ void main() {
   float ndl = max(dot(Nf, uLightDir), 0.0) * smoothstep(-0.02, 0.12, dot(N, uLightDir));
   vec3 color = albedo * (uLightColor * ndl * shadow + hemiAmbient(Nf) * ao);
   float snowAmt = gw.w * (1.0 - rockW);
-  if (snowAmt > 0.01) {
+  float sheen = marshWet * (1.0 - canopyFar);
+  if (snowAmt > 0.01 || sheen > 0.01) {
     vec3 V = normalize(cameraPosition - vWorldPos);
-    vec3 H = normalize(V + uLightDir);
-    color += uLightColor * snowAmt * 0.2 * pow(max(dot(Nf, H), 0.0), 48.0) * ndl * shadow;
+    float nh = max(dot(Nf, normalize(V + uLightDir)), 0.0);
+    color += uLightColor * (snowAmt * 0.2 * pow(nh, 48.0) + sheen * 0.35 * pow(nh, 90.0)) * ndl * shadow;
   }
   color = color * waterT + waterIn;
   color = applyFog(color, fogPos, fogDist);
