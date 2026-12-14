@@ -19,7 +19,7 @@ When something fails:
 - **Plan conflicts:** if a step can only pass by changing the plan, I stop and ask.
 
 ## Status
-- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
+- [ ] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · A3 materials and shaders · A4 vegetation, grass, fog and HUD
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
@@ -179,6 +179,49 @@ _(Each step adds what was decided or changed, with the date.)_
     - largest land share: 27%
     - 100-seed sweep: 100/100 pass (largest share p90 27%, max 32%)
   - Verify passed: the perf gate's p99 was 16.8 ms in every phase.
+- **2026-12-14, A1 revised again: smaller biomes** (at your request, in the A2 session). Everything that sets biome size shrank, in two rounds (900 → 450 → 300 m cells):
+
+  | | A1 revision | Now |
+  |---|---|---|
+  | Cells | 900 m | 300 m |
+  | Warp | ±250 m at 1.6 km | ±85 m at 530 m |
+  | Fine moisture wavelength | 4 km | 1.33 km |
+  | Pole spacing | 26 km | 8.7 km |
+  | Temperature gradient | 1.4 °C/km | 4.2 °C/km |
+
+  - Blending now uses the 5×5 cells around a point, not 3×3. The 3×3 block is exact only while R ≤ 0.12 cells (36 m here); 5×5 is exact up to 1.12 cells. R stays 90 m, so border widths are unchanged.
+  - The no-hot-and-cold-in-one-sample argument no longer relies on 3×3 blocks. Two cells with weight at one sample have sites at most `MAX_BLEND_PAIR_DISTANCE` = 2 (1.10 cells + R) apart, which is 842 m, so they differ by at most 3.5 °C. The temperate class is 9 °C wide. A test checks this bound.
+  - Same-biome stretches along random straight lines: median 1.17 → 0.44 km, p75 2.15 → 0.83 km, p90 3.35 → 1.35 km. At walking speed, the median is about 1½ minutes. (This is the same measure as the A1 revision, but over all regions rather than land only, so the starting median reads 1.17 km here, not 1.3.)
+  - All A1 checks pass with unchanged thresholds:
+    - largest difference between neighbouring sites: 2.54 °C
+    - border width: p5 49–52 m, median 81–83 m, p95 179–194 m
+    - largest land share: 23%
+    - 100-seed sweep: 100/100 pass (largest share p90 25%, max 27%)
+- **2026-12-14, A2 done: terrain shape modifiers.**
+  - **Two heights.** `TerrainShape` keeps a *base* height (no biome modifiers, via `baseHeightAt`) and a *final* height (`heightAt`, `fillHeights`). Region cells are classified from the base height at their site, so the map is not circular.
+    - `TerrainShape` now owns the `BiomeRegions` (`shape.regions`); the app and tests use it.
+    - The A1 tests' "land" now explicitly means base height > 0.
+  - **Weights as coarse fields.** Region weights, the region-map temperature and the wide shape weights are extra coarse fields: evaluated on the 16 m grid and interpolated bilinearly, like the climate fields. Chunk generation time is unchanged within noise (106–145 ms per chunk single-threaded, before and after).
+  - **Wide shape weights** (`shapeWeightsAt`): the same map blended over R = 160 m, used where a modifier moves heights a lot, so borders ramp instead of stepping. This applies to grassland and tundra damping and to the mesa's lift and damping. Desert dunes, the mesa terraces and the marsh use the normal region weights.
+  - **Modifiers** (`SHAPE` in `heightfield.ts`):
+    - grassland: hills ×0.55, detail ×0.6
+    - tundra: hills ×0.3, detail ×0.45, mountains ×0.35 around their mean height. The ridged noise's mean (0.262) and mean square (0.111) were measured, so the belt keeps its elevation and only the relief shrinks.
+    - alpine: + weight × 55 m × ridged(900 m, 5 octaves)². The weight is the alpine overlay computed from the base height and the region temperature; region biomes take 1 − alpine.
+    - desert: transverse dunes 72 m apart across a seeded wind, with a gentle windward side (72%) and a slip face. Height 3–9 m, varying between dune fields and flats (800 m) and along crests.
+    - mesa: relief damped to ×0.2 and plateaus lifted by up to 55 m (950 m noise), both by the wide weight. Then 20 m terraces, with 15% of each step as riser and 1% of the slope left on the treads, by the region weight.
+    - marsh: applied after the coast flattening, which would otherwise lift the pools out of the water. Ground at 0.5 m ± 0.25 m, with pools down to −0.85 m (240 m noise). Base heights below −14 to −8 m stay sea floor.
+  - **Deviation in how the checks are measured.**
+    - Mean slope ordering and desert relief are measured on the shape before erosion, over the whole 40 km area: a 200 m grid for slope, and 49 m box blurs on 41×41 patches for relief. Sampling ten chunks per biome was too local: on one seed, tundra fell on mountain flanks and grassland on flat lowland. Erosion is unchanged by A2.
+    - Marsh and mesa are measured on generated, eroded chunks (6 chunks per biome per seed, ≥ 2 km apart), because erosion could fill pools or wear down cliffs.
+    - Slope = |∇h| from 4 m central differences. "Interior" = full biome weight > 0.9 at the final height and slope.
+  - **Results** (3 seeds):
+    - mean slope: tundra 0.18–0.21 < grassland 0.27 < alpine 1.34–1.49
+    - desert relief 1.1–1.2 m vs grassland 0.5–0.8 m
+    - marsh: 98–99% within −1 to +1.5 m, 13–16% below 0 m
+    - mesa: 48–60% under 5% slope, 14–23% over 45°
+    - the seam and wider-margin tests pass for chunk pairs in mesa, marsh, alpine and desert
+  - **Known look:** where marsh meets hills, there is a 15–20 m bank along the border. A wider marsh blend would fail the marsh band check. The curved scarp in the seed 12345 mesa preview is an existing mountain ridge (present with every modifier off).
+  - Verify passed (run by you).
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

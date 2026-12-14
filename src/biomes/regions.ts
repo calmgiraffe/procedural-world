@@ -1,6 +1,6 @@
 /**
- * Biome regions: jittered Voronoi cells about 900 m across, looked up
- * through a ±250 m domain warp so borders are organic. Each cell's biome
+ * Biome regions: jittered Voronoi cells about 300 m across, looked up
+ * through a ±85 m domain warp so borders are organic. Each cell's biome
  * comes from a Whittaker-style table, using the temperature and moisture at
  * the cell's site plus the site's base height.
  *
@@ -9,9 +9,12 @@
  *   - The temperature field changes by at most TEMPERATURE.gradient per
  *     meter, and the sites of two cells in one 3x3 block are at most
  *     MAX_NEIGHBOUR_DISTANCE apart, so neighbouring sites differ by < 3 °C.
- * A cold cell and a hot cell are therefore always separated by temperate
- * cells, and since blending only mixes cells of one 3x3 block, no sample
- * ever has weight in both a hot and a cold biome.
+ *     A cold cell and a hot cell are therefore always separated by
+ *     temperate cells.
+ *   - Two cells that both have weight at a sample have sites at most
+ *     MAX_BLEND_PAIR_DISTANCE apart (each is within dmin + R of the warped
+ *     point), so their temperatures differ by less than the temperate
+ *     class is wide: no sample has weight in both a hot and a cold biome.
  *
  * Pure module (no three): runs in workers and in Node tests. Everything is a
  * function of (seed, world position); the per-cell cache only memoises.
@@ -51,13 +54,13 @@ import {
  */
 export const TEMPERATURE = {
   /** Pole lattice spacing, m. */
-  poleSpacing: 26000,
+  poleSpacing: 8700,
   /** Pole jitter, as a fraction of the spacing (each axis, ±). */
   poleJitter: 0.3,
   /** °C at a point equally far from a warm and a cool pole. */
   mid: 11,
   /** Gradient limit g, °C per meter. */
-  gradient: 1.4 / 1000,
+  gradient: 4.2 / 1000,
   /** Clamp K, °C either side of `mid`. */
   clamp: 14,
 } as const;
@@ -137,30 +140,36 @@ export class TemperatureField {
 
 export const REGIONS = {
   /** Voronoi cell lattice spacing, m. */
-  cellSize: 900,
+  cellSize: 300,
   /**
    * Site jitter, as a fraction of a cell (each axis, ±). At <= 0.3 every
-   * cell within the blend distance of a point is in its 3x3 block.
+   * cell within dmin + R of a point is in its 5x5 block for R up to about
+   * 1.1 cells (see `blendAt`).
    */
   jitter: 0.28,
   /** Domain-warp amplitude (m) and wavelength (m); 2 octaves. */
-  warpAmplitude: 250,
-  warpWavelength: 1600,
+  warpAmplitude: 85,
+  warpWavelength: 530,
   /** Blend distance R, m: weight ∝ max(0, 1 − (d − dmin) / R). */
   blend: 90,
+  /** Wider blend for terrain shape modifiers that change heights a lot (see `shapeWeightsAt`). */
+  shapeBlend: 160,
   /**
    * Site moisture: the regional moisture field (~10 km) mixed with a finer
    * field (wavelength in m) and a per-cell offset (±), so biomes within one
    * climate zone form patches of a few km instead of tens.
    */
   moistureRegional: 0.4,
-  moistureWavelength: 4000,
+  moistureWavelength: 1330,
   moistureFineAmp: 0.75,
   moistureJitter: 0.08,
 } as const;
 
 /** Largest distance between the sites of two cells in one 3x3 block (diagonal neighbours). */
 export const MAX_NEIGHBOUR_DISTANCE = Math.SQRT2 * (1 + 2 * REGIONS.jitter) * REGIONS.cellSize;
+
+/** Largest distance between the sites of two cells that both have weight at one sample. */
+export const MAX_BLEND_PAIR_DISTANCE = 2 * (Math.SQRT2 * (0.5 + REGIONS.jitter) * REGIONS.cellSize + REGIONS.blend);
 
 /**
  * The Whittaker-style table's thresholds (moisture 0..1, base height in m).
@@ -237,7 +246,9 @@ export class BiomeRegions {
   private readonly moistureFine: Simplex2;
   private readonly cells = new Map<number, number>();
   private readonly region = new Float64Array(REGION_BIOME_COUNT);
-  private readonly cellDist = new Float64Array(9);
+  private readonly cellDist = new Float64Array(25);
+  private qx = 0;
+  private qz = 0;
 
   constructor(seed: number, source: SiteSource) {
     this.seed = seed;
@@ -292,22 +303,54 @@ export class BiomeRegions {
 
   /**
    * Region biome weights (REGION_BIOME_COUNT, >= 0, sum 1) at a world
-   * position. Each of the 3x3 cells around the warped position gets
+   * position. Each of the 5x5 cells around the warped position gets
    * max(0, 1 − (d − dmin) / R), summed per biome and normalised.
    */
   regionWeightsAt(x: number, z: number, out: Float64Array): Float64Array {
-    const C = REGIONS.cellSize;
+    this.warp(x, z);
+    return this.blendAt(this.qx, this.qz, REGIONS.blend, 2, out);
+  }
+
+  /**
+   * Shape weights: the same map blended over REGIONS.shapeBlend (5x5 cells),
+   * for terrain modifiers whose heights differ a lot between biomes, so their
+   * borders ramp instead of stepping.
+   */
+  shapeWeightsAt(x: number, z: number, out: Float64Array): Float64Array {
+    this.warp(x, z);
+    return this.blendAt(this.qx, this.qz, REGIONS.shapeBlend, 2, out);
+  }
+
+  /** Both of the above with one warp evaluation. */
+  regionAndShapeWeightsAt(x: number, z: number, region: Float64Array, shape: Float64Array): void {
+    this.warp(x, z);
+    this.blendAt(this.qx, this.qz, REGIONS.blend, 2, region);
+    this.blendAt(this.qx, this.qz, REGIONS.shapeBlend, 2, shape);
+  }
+
+  private warp(x: number, z: number): void {
     const A = REGIONS.warpAmplitude;
     const L = REGIONS.warpWavelength;
-    const qx = x + A * fbm(this.warpX, x / L, z / L, 2);
-    const qz = z + A * fbm(this.warpZ, x / L, z / L, 2);
+    this.qx = x + A * fbm(this.warpX, x / L, z / L, 2);
+    this.qz = z + A * fbm(this.warpZ, x / L, z / L, 2);
+  }
+
+  /**
+   * Weights at warped position (qx, qz) over the (2n+1)^2 cells around it,
+   * with blend distance R. Exact while every cell within dmin + R is in the
+   * block. The nearest site is at most √2 (0.5 + jitter) = 1.10 cells away,
+   * and a site n + 1 cells away is at least n + 0.22 cells away, so this
+   * holds for R <= (n − 0.88) cells: 0.12 cells for n = 1, 1.12 for n = 2.
+   */
+  private blendAt(qx: number, qz: number, R: number, n: number, out: Float64Array): Float64Array {
+    const C = REGIONS.cellSize;
     const ci = Math.floor(qx / C);
     const cj = Math.floor(qz / C);
     const dist = this.cellDist;
     let dmin = Infinity;
     let k = 0;
-    for (let dj = -1; dj <= 1; dj++) {
-      for (let di = -1; di <= 1; di++, k++) {
+    for (let dj = -n; dj <= n; dj++) {
+      for (let di = -n; di <= n; di++, k++) {
         const ex = this.siteX(ci + di, cj + dj) - qx;
         const ez = this.siteZ(ci + di, cj + dj) - qz;
         const d = Math.sqrt(ex * ex + ez * ez);
@@ -316,11 +359,11 @@ export class BiomeRegions {
       }
     }
     out.fill(0, 0, REGION_BIOME_COUNT);
-    const invR = 1 / REGIONS.blend;
+    const invR = 1 / R;
     let sum = 0;
     k = 0;
-    for (let dj = -1; dj <= 1; dj++) {
-      for (let di = -1; di <= 1; di++, k++) {
+    for (let dj = -n; dj <= n; dj++) {
+      for (let di = -n; di <= n; di++, k++) {
         const a = 1 - (dist[k] - dmin) * invR;
         if (a <= 0) continue;
         out[this.cellBiomeOf(ci + di, cj + dj)] += a;

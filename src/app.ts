@@ -20,7 +20,7 @@ import { findSpawn, type SpawnPoint } from './terrain/spawn.ts';
 import { BIOME_COUNT, BIOME_LABELS, BIOMES, biomeWeights, dominantBiome, type BiomeName } from './biomes/legacyBiomes.ts';
 import { findBiome } from './biomes/search.ts';
 import { BIOMES as REGION_MAP_BIOMES, BIOME_COUNT as REGION_MAP_BIOME_COUNT } from './biomes/biomes.ts';
-import { BiomeRegions } from './biomes/regions.ts';
+import type { BiomeRegions } from './biomes/regions.ts';
 import { Environment } from './sky/environment.ts';
 import { Water, WATER_LAYER } from './water/water.ts';
 import { HdrPipeline } from './render/hdrPipeline.ts';
@@ -125,7 +125,7 @@ export class App {
     resize(this.engine.bufferSize.width, this.engine.bufferSize.height);
 
     this.shape = new TerrainShape(this.seed);
-    this.regions = new BiomeRegions(this.seed, this.shape);
+    this.regions = this.shape.regions;
     this.spawn = findSpawn(this.shape, this.regions);
     this.chunks = new ChunkManager(
       this.engine.renderer,
@@ -345,7 +345,7 @@ export class App {
     this.seed = seed;
     writeSeedToUrl(seed);
     this.shape = new TerrainShape(seed);
-    this.regions = new BiomeRegions(seed, this.shape);
+    this.regions = this.shape.regions;
     this.spawn = findSpawn(this.shape, this.regions);
     this.chunks.setSeed(seed);
     this.player.position.set(this.spawn.x, 0, this.spawn.z);

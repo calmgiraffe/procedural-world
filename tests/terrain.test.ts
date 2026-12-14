@@ -1,4 +1,5 @@
-import { CHUNK_SAMPLES } from '../src/config.ts';
+import { CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
+import { BIOMES, BIOME_ALPINE, BIOME_COUNT, BIOME_DESERT, BIOME_MARSH, BIOME_MESA, REGION_BIOME_COUNT, composeBiomeWeights } from '../src/biomes/biomes.ts';
 import { ChunkGenerator } from '../src/terrain/chunkGen.ts';
 import type { ChunkData } from '../src/terrain/chunkTypes.ts';
 import { assert, test } from './harness.ts';
@@ -100,6 +101,48 @@ test('erosion visibly changes mountain terrain', () => {
   console.log(`        erosion delta: mean ${mean.toFixed(2)} m, max ${maxDiff.toFixed(2)} m`);
   assert(maxDiff > 1 && mean > 0.15, `erosion too weak (mean ${mean}, max ${maxDiff})`);
 });
+
+/**
+ * The nearest chunk to the origin whose centre is inside `biome` (weight
+ * > 0.95, analytic height), so its borders with the east and south
+ * neighbours run through that biome's shape modifier.
+ */
+function biomeChunk(biome: number): [number, number] {
+  const shape = gen.shape;
+  const region = new Float64Array(REGION_BIOME_COUNT);
+  const full = new Float64Array(BIOME_COUNT);
+  for (let ring = 0; ring < 120; ring++) {
+    for (let dz = -ring; dz <= ring; dz++) {
+      for (let dx = -ring; dx <= ring; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+        const x = (dx + 0.5) * CHUNK_SIZE;
+        const z = (dz + 0.5) * CHUNK_SIZE;
+        shape.regions.regionWeightsAt(x, z, region);
+        composeBiomeWeights(region, shape.regions.temperature.at(x, z), shape.heightAt(x, z), 0.05, full);
+        if (full[biome] > 0.95) return [dx, dz];
+      }
+    }
+  }
+  throw new Error(`no ${BIOMES[biome]} chunk found`);
+}
+
+for (const biome of [BIOME_MESA, BIOME_MARSH, BIOME_ALPINE, BIOME_DESERT]) {
+  test(`${BIOMES[biome]}: chunk borders are bit-identical and a wider erosion margin changes nothing`, () => {
+    const [bx, bz] = biomeChunk(biome);
+    const a = chunk(bx, bz);
+    const east = chunk(bx + 1, bz);
+    const south = chunk(bx, bz + 1);
+    for (let k = 0; k < S; k++) {
+      const de = sameSample(a, S - 1, k, east, 0, k);
+      assert(de === null, `chunk ${bx},${bz} east border row ${k}: ${de ?? ''}`);
+      const ds = sameSample(a, k, S - 1, south, k, 0);
+      assert(ds === null, `chunk ${bx},${bz} south border column ${k}: ${ds ?? ''}`);
+    }
+    const wide = new ChunkGenerator(SEED, { marginOverride: gen.margin + 14 }).generate(bx, bz);
+    assert(hashBytes(a.heights) === hashBytes(wide.heights), `chunk ${bx},${bz}: heights differ with a wider margin`);
+    assert(hashBytes(a.normals) === hashBytes(wide.normals), `chunk ${bx},${bz}: normals/flow differ with a wider margin`);
+  });
+}
 
 test('generation time per chunk (informational)', () => {
   const g = new ChunkGenerator(SEED + 7);

@@ -4,11 +4,15 @@
  * generator changes, not the check.
  */
 import { hash3, toUnit } from '../src/core/rng.ts';
+import { CELL_SIZE, CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
 import {
   BIOME_ALPINE,
   BIOME_COUNT,
+  BIOME_DESERT,
+  BIOME_GRASSLAND,
   BIOME_MARSH,
   BIOME_MESA,
+  BIOME_TUNDRA,
   BIOME_OCEAN,
   BIOMES,
   COLD_BIOMES,
@@ -21,6 +25,7 @@ import {
   BiomeRegions,
   CLASS_COLD,
   CLASS_HOT,
+  MAX_BLEND_PAIR_DISTANCE,
   MAX_NEIGHBOUR_DISTANCE,
   REGIONS,
   TABLE,
@@ -29,6 +34,7 @@ import {
   temperatureClass,
   type RegionCell,
 } from '../src/biomes/regions.ts';
+import { ChunkGenerator } from '../src/terrain/chunkGen.ts';
 import { TerrainShape } from '../src/terrain/heightfield.ts';
 import { findSpawn, type SpawnPoint } from '../src/terrain/spawn.ts';
 import { assert, test } from './harness.ts';
@@ -50,7 +56,7 @@ function world(seed: number): World {
   let w = worlds.get(seed);
   if (!w) {
     const shape = new TerrainShape(seed);
-    const regions = new BiomeRegions(seed, shape);
+    const regions = shape.regions;
     w = { seed, shape, regions, spawn: findSpawn(shape, regions) };
     worlds.set(seed, w);
   }
@@ -119,6 +125,9 @@ test('hot never touches cold: neighbouring cells, site temperatures, class width
   for (const width of widths) assert(width >= 8, `a temperature class is only ${width} °C wide`);
   // The bound behind the 3 °C rule: max gradient x farthest neighbouring sites.
   assert(TEMPERATURE.gradient * MAX_NEIGHBOUR_DISTANCE <= 3, `gradient bound ${TEMPERATURE.gradient * MAX_NEIGHBOUR_DISTANCE} °C`);
+  // Cells blended at one sample can't span the temperate class.
+  const pairBound = TEMPERATURE.gradient * MAX_BLEND_PAIR_DISTANCE;
+  assert(pairBound < T.hotFrom - T.coldBelow, `blended cells may differ by ${pairBound} °C`);
   for (const seed of SEEDS) {
     const cells = cellsAround(world(seed));
     let maxDiff = 0;
@@ -258,7 +267,7 @@ test('coverage: all 8 region biomes on land within 24 km of spawn; none over 35%
     const found = new Array<number>(REGION_BIOME_COUNT).fill(0);
     for (let z = sz - 24000; z <= sz + 24000; z += 400) {
       for (let x = sx - 24000; x <= sx + 24000; x += 400) {
-        if (Math.hypot(x - sx, z - sz) > 24000 || w.shape.heightAt(x, z) <= 0) continue;
+        if (Math.hypot(x - sx, z - sz) > 24000 || w.shape.baseHeightAt(x, z) <= 0) continue;
         const b = dominantBiome(w.regions.regionWeightsAt(x, z, region), REGION_BIOME_COUNT);
         if (region[b] > 0.9) found[b]++;
       }
@@ -269,7 +278,7 @@ test('coverage: all 8 region biomes on land within 24 km of spawn; none over 35%
     let land = 0;
     for (let z = sz - HALF; z <= sz + HALF; z += 250) {
       for (let x = sx - HALF; x <= sx + HALF; x += 250) {
-        if (w.shape.heightAt(x, z) <= 0) continue;
+        if (w.shape.baseHeightAt(x, z) <= 0) continue;
         land++;
         share[dominantBiome(w.regions.regionWeightsAt(x, z, region), REGION_BIOME_COUNT)]++;
       }
@@ -288,8 +297,7 @@ test('region weights are deterministic in any evaluation order, and differ betwe
     pts[k * 2 + 1] = (toUnit(hash3(5, k, 1, 9)) - 0.5) * 2 * HALF;
   }
   const evaluate = (seed: number, order: (k: number) => number, warm: boolean): Float64Array => {
-    const shape = new TerrainShape(seed);
-    const r = new BiomeRegions(seed, shape);
+    const r = new TerrainShape(seed).regions;
     // Warm the cell cache somewhere else first, so cached and fresh lookups mix.
     if (warm) for (let k = 0; k < 2000; k++) r.regionWeightsAt(-HALF + k * 20, HALF - k * 13, new Float64Array(REGION_BIOME_COUNT));
     const out = new Float64Array(N * (REGION_BIOME_COUNT + 1));
@@ -342,4 +350,182 @@ test('overlays: deep water is ocean, marsh pools are not, cold high ground is al
   assert(coolPeak === 1, `1400 m at 11 °C: alpine ${coolPeak}`);
   const hotPeak = weight(BIOME_ALPINE, 25, 1400, 0.3);
   assert(hotPeak === 0, `1400 m at 25 °C: alpine ${hotPeak}`);
+});
+
+// ---------------------------------------------------------------------------
+// A2: terrain shape modifiers
+// ---------------------------------------------------------------------------
+
+/** Full biome weights at a world position, for a given final height and gradient magnitude. */
+function fullWeights(w: World, x: number, z: number, h: number, grad: number, out: Float64Array): Float64Array {
+  const region = new Float64Array(REGION_BIOME_COUNT);
+  w.regions.regionWeightsAt(x, z, region);
+  return composeBiomeWeights(region, w.regions.temperature.at(x, z), h, 1 - 1 / Math.sqrt(1 + grad * grad), out);
+}
+
+/**
+ * Mean slope (|∇h|, 4 m central differences on the shape before erosion) of
+ * each biome's interior (weight > 0.9) over the 40 km area, on a 200 m grid.
+ * A wide sample, so the ordering reflects the modifiers, not where a few
+ * chunks happen to fall.
+ */
+test('A2 shape: mean slope inside biomes is ordered tundra < grassland < alpine', () => {
+  const full = new Float64Array(BIOME_COUNT);
+  const order = [BIOME_TUNDRA, BIOME_GRASSLAND, BIOME_ALPINE];
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const sum = [0, 0, 0];
+    const count = [0, 0, 0];
+    for (let z = w.spawn.z - HALF; z <= w.spawn.z + HALF; z += 200) {
+      for (let x = w.spawn.x - HALF; x <= w.spawn.x + HALF; x += 200) {
+        const h = w.shape.heightAt(x, z);
+        const gx = (w.shape.heightAt(x + 2, z) - w.shape.heightAt(x - 2, z)) / 4;
+        const gz = (w.shape.heightAt(x, z + 2) - w.shape.heightAt(x, z - 2)) / 4;
+        const g = Math.hypot(gx, gz);
+        fullWeights(w, x, z, h, g, full);
+        order.forEach((b, k) => {
+          if (full[b] > 0.9) {
+            sum[k] += g;
+            count[k]++;
+          }
+        });
+      }
+    }
+    const mean = sum.map((s, k) => s / count[k]);
+    console.log(`        seed ${seed}: ` + order.map((b, k) => `${BIOMES[b]} ${mean[k].toFixed(3)} (${count[k]})`).join(', '));
+    count.forEach((n, k) => assert(n >= 100, `seed ${seed}: only ${n} ${BIOMES[order[k]]} samples`));
+    assert(mean[0] < mean[1] && mean[1] < mean[2], `seed ${seed}: slopes ${mean.map((m) => m.toFixed(3)).join(' / ')} not ordered`);
+  }
+});
+
+/**
+ * Relief at the 30–80 m scale: mean |h − h blurred at 50 m| (a 49 m box),
+ * on 41 x 41-sample patches (2 m, before erosion) centred on a 400 m grid,
+ * over the interior samples of each patch's central 17 x 17.
+ */
+test('A2 shape: desert has more 30–80 m relief than grassland', () => {
+  const full = new Float64Array(BIOME_COUNT);
+  const P = 41;
+  const R = 12;
+  const patch = new Float32Array(P * P);
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const relief = (biome: number): { mean: number; n: number } => {
+      let sum = 0;
+      let n = 0;
+      let patches = 0;
+      for (let z = w.spawn.z - HALF; z <= w.spawn.z + HALF && patches < 150; z += 400) {
+        for (let x = w.spawn.x - HALF; x <= w.spawn.x + HALF && patches < 150; x += 400) {
+          if (fullWeights(w, x, z, w.shape.heightAt(x, z), 0, full)[biome] <= 0.9) continue;
+          patches++;
+          const c0x = Math.round(x / 2) - 20;
+          const c0z = Math.round(z / 2) - 20;
+          w.shape.fillHeights(c0x, c0z, P, P, patch);
+          for (let j = R; j < P - R; j++) {
+            for (let i = R; i < P - R; i++) {
+              const k = j * P + i;
+              const g = Math.hypot(patch[k + 1] - patch[k - 1], patch[k + P] - patch[k - P]) / 4;
+              if (fullWeights(w, (c0x + i) * 2, (c0z + j) * 2, patch[k], g, full)[biome] <= 0.9) continue;
+              let box = 0;
+              for (let b = -R; b <= R; b++) for (let a = -R; a <= R; a++) box += patch[k + b * P + a];
+              sum += Math.abs(patch[k] - box / ((2 * R + 1) * (2 * R + 1)));
+              n++;
+            }
+          }
+        }
+      }
+      return { mean: sum / n, n };
+    };
+    const desert = relief(BIOME_DESERT);
+    const grass = relief(BIOME_GRASSLAND);
+    console.log(`        seed ${seed}: desert ${desert.mean.toFixed(2)} m (${desert.n}), grassland ${grass.mean.toFixed(2)} m (${grass.n})`);
+    assert(desert.n >= 1000 && grass.n >= 1000, `seed ${seed}: too few samples (${desert.n}, ${grass.n})`);
+    assert(desert.mean > grass.mean, `seed ${seed}: desert relief ${desert.mean} <= grassland ${grass.mean}`);
+  }
+});
+
+/** Up to `count` chunks whose centre is inside `biome` (weight > 0.95), at least 2 km apart, rings out from spawn. */
+function biomeChunks(w: World, biome: number, count: number): [number, number][] {
+  const full = new Float64Array(BIOME_COUNT);
+  const out: [number, number][] = [];
+  const scx = Math.round(w.spawn.x / CHUNK_SIZE);
+  const scz = Math.round(w.spawn.z / CHUNK_SIZE);
+  const rings = Math.floor(HALF / CHUNK_SIZE);
+  for (let ring = 0; ring <= rings && out.length < count; ring++) {
+    for (let dz = -ring; dz <= ring && out.length < count; dz++) {
+      for (let dx = -ring; dx <= ring && out.length < count; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+        const cx = scx + dx;
+        const cz = scz + dz;
+        if (out.some(([a, b]) => Math.hypot(a - cx, b - cz) * CHUNK_SIZE < 2000)) continue;
+        const x = (cx + 0.5) * CHUNK_SIZE;
+        const z = (cz + 0.5) * CHUNK_SIZE;
+        if (fullWeights(w, x, z, w.shape.heightAt(x, z), 0.05, full)[biome] > 0.95) out.push([cx, cz]);
+      }
+    }
+  }
+  return out;
+}
+
+/** Interior samples (weight > 0.9) of generated, eroded chunks inside a biome: heights and gradient magnitudes. */
+function erodedInterior(w: World, gen: ChunkGenerator, biome: number, chunks: number): { h: number[]; g: number[] } {
+  const S = CHUNK_SAMPLES;
+  const full = new Float64Array(BIOME_COUNT);
+  const out = { h: [] as number[], g: [] as number[] };
+  const found = biomeChunks(w, biome, chunks);
+  assert(found.length === chunks, `seed ${w.seed}: found ${found.length} of ${chunks} ${BIOMES[biome]} chunks`);
+  for (const [cx, cz] of found) {
+    const H = gen.generate(cx, cz).heights;
+    for (let j = 1; j < S - 1; j += 2) {
+      for (let i = 1; i < S - 1; i += 2) {
+        const k = j * S + i;
+        const g = Math.hypot(H[k + 1] - H[k - 1], H[k + S] - H[k - S]) / (2 * CELL_SIZE);
+        if (fullWeights(w, cx * CHUNK_SIZE + i * CELL_SIZE, cz * CHUNK_SIZE + j * CELL_SIZE, H[k], g, full)[biome] <= 0.9) continue;
+        out.h.push(H[k]);
+        out.g.push(g);
+      }
+    }
+  }
+  return out;
+}
+
+const CHUNKS_PER_BIOME = 6;
+
+test('A2 shape: marsh interior lies within −1..+1.5 m (>= 90%), with 5–30% below 0 m (eroded chunks)', () => {
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const { h } = erodedInterior(w, new ChunkGenerator(seed), BIOME_MARSH, CHUNKS_PER_BIOME);
+    const inBand = h.filter((v) => v >= -1 && v <= 1.5).length / h.length;
+    const below = h.filter((v) => v < 0).length / h.length;
+    console.log(`        seed ${seed}: ${h.length} samples, ${(100 * inBand).toFixed(1)}% in band, ${(100 * below).toFixed(1)}% below 0 m`);
+    assert(h.length >= 5000, `seed ${seed}: only ${h.length} marsh samples`);
+    assert(inBand >= 0.9, `seed ${seed}: ${(100 * inBand).toFixed(1)}% of marsh within −1..+1.5 m`);
+    assert(below >= 0.05 && below <= 0.3, `seed ${seed}: ${(100 * below).toFixed(1)}% of marsh below 0 m`);
+  }
+});
+
+test('A2 shape: mesa interior has >= 40% slopes under 5% and >= 5% steeper than 45° (eroded chunks)', () => {
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    const { g } = erodedInterior(w, new ChunkGenerator(seed), BIOME_MESA, CHUNKS_PER_BIOME);
+    const flat = g.filter((v) => v < 0.05).length / g.length;
+    const steep = g.filter((v) => v > 1).length / g.length;
+    console.log(`        seed ${seed}: ${g.length} samples, ${(100 * flat).toFixed(1)}% under 5%, ${(100 * steep).toFixed(1)}% over 45°`);
+    assert(g.length >= 5000, `seed ${seed}: only ${g.length} mesa samples`);
+    assert(flat >= 0.4, `seed ${seed}: only ${(100 * flat).toFixed(1)}% of mesa under 5%`);
+    assert(steep >= 0.05, `seed ${seed}: only ${(100 * steep).toFixed(1)}% of mesa over 45°`);
+  }
+});
+
+test('A2 shape: region cells are classified from the base height, which has no biome modifiers', () => {
+  for (const seed of SEEDS) {
+    const w = world(seed);
+    let differs = 0;
+    for (let k = 0; k < 200; k++) {
+      const c = w.regions.cell(k - 100, (k * 37) % 61 - 30);
+      assert(c.height === w.shape.baseHeightAt(c.x, c.z), `seed ${seed} cell ${c.i},${c.j}: site height is not the base height`);
+      if (w.shape.heightAt(c.x, c.z) !== c.height) differs++;
+    }
+    assert(differs > 0, `seed ${seed}: modifiers changed no site's height`);
+  }
 });
