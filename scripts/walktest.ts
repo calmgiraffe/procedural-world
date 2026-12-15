@@ -10,7 +10,7 @@
  * errors.
  */
 import type { Page } from 'playwright';
-import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld } from './browser.ts';
+import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld, worldQuery } from './browser.ts';
 
 const EYE = 1.7;
 const GRAVITY = 22;
@@ -130,7 +130,7 @@ async function main(): Promise<void> {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const log = watchConsole(page);
-    await page.goto(`${server.url}?seed=${seed}&debug=1&time=10`);
+    await page.goto(`${server.url}?seed=${seed}&debug=1&time=10${worldQuery(null)}`);
     await waitReady(page);
     console.log(`[walk] seed ${seed}`);
 

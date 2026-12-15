@@ -20,6 +20,8 @@ export interface CameraPose {
 
 export interface DebugStats {
   seed: number;
+  /** Island size in m, 0 for the infinite world. */
+  island: number;
   renderer: string;
   fps: number;
   frameMs: number;

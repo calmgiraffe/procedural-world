@@ -11,7 +11,7 @@
  *
  * Reports p50/p95/p99/max frame times, slow-frame counts and long tasks.
  */
-import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld } from './browser.ts';
+import { launchBrowser, startServer, waitFrames, waitReady, waitSettled, watchConsole, withWorld, worldQuery } from './browser.ts';
 import type { FrameSample } from '../src/core/debugTypes.ts';
 
 /** --gate: worst-1% frame time allowed per phase (vsync at 60 Hz is 16.7 ms). */
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
     const page = await browser.newPage({ viewport: { width: width ?? 2560, height: height ?? 1440 }, deviceScaleFactor: 1 });
     const log = watchConsole(page);
     const extra = arg('query', '');
-    await page.goto(`${server.url}?seed=${seed}&debug=1&dpr=1${extra ? `&${extra}` : ''}`);
+    await page.goto(`${server.url}?seed=${seed}&debug=1&dpr=1${worldQuery(extra)}`);
     await waitReady(page);
     const renderer = await withWorld(page, (api) => api.stats().renderer, null);
     console.log(`[perf] ${width}x${height} dpr 1, seed ${seed}, WebGL: ${renderer}`);

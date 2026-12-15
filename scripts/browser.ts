@@ -10,6 +10,17 @@ import { ROOT } from './paths.ts';
 
 export { ROOT };
 
+/**
+ * Extra URL parameters for a script's page. The scripts' presets and checks
+ * were written for the infinite world (alpine peaks, marsh, 24 km searches),
+ * so they run with `island=0` unless the extra parameters choose an island.
+ */
+export function worldQuery(extra: string | null): string {
+  const parts = extra ? [extra] : [];
+  if (!/(^|&)island=/.test(extra ?? '')) parts.unshift('island=0');
+  return parts.map((p) => `&${p}`).join('');
+}
+
 export interface RunningServer {
   url: string;
   close(): Promise<void>;

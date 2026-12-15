@@ -169,3 +169,36 @@ test('generation time per chunk (informational)', () => {
   for (let k = 0; k < n; k++) total += g.generate(k, 3).genMs;
   console.log(`        ${(total / n).toFixed(1)} ms per chunk (margin ${g.margin} cells, single thread)`);
 });
+
+test('island (2 km): chunk borders across the coastline are bit-identical and a wider margin changes nothing', () => {
+  const island = new ChunkGenerator(SEED, { island: 2000 });
+  const wide = new ChunkGenerator(SEED, { island: 2000, marginOverride: island.margin + 14 });
+  // The shoreline sits near 800 m from the centre: x = 768 and z = 768 are chunk borders close to it.
+  const pairs: [number, number, boolean][] = [
+    [2, 0, true],
+    [-4, -1, true],
+    [0, 2, false],
+    [1, -4, false],
+  ];
+  const cache2 = new Map<string, ChunkData>();
+  const get = (cx: number, cz: number): ChunkData => {
+    const key = `${cx},${cz}`;
+    let d = cache2.get(key);
+    if (!d) cache2.set(key, (d = island.generate(cx, cz)));
+    return d;
+  };
+  let mixed = 0;
+  for (const [cx, cz, east] of pairs) {
+    const a = get(cx, cz);
+    const b = east ? get(cx + 1, cz) : get(cx, cz + 1);
+    const diff = borderDiff(a, b, east);
+    assert(diff === null, `chunk ${cx},${cz} ${east ? 'east' : 'south'} border: ${diff ?? ''}`);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const d of [a, b]) for (const h of d.heights) [lo, hi] = [Math.min(lo, h), Math.max(hi, h)];
+    if (lo < 0 && hi > 0) mixed++;
+    const w = wide.generate(cx, cz);
+    assert(hashBytes(a.heights) === hashBytes(w.heights), `chunk ${cx},${cz}: heights differ with a wider margin`);
+  }
+  assert(mixed >= 3, `only ${mixed} of ${pairs.length} pairs contain both land and sea`);
+});

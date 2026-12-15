@@ -58,8 +58,8 @@ export class WorkerChunkSource implements ChunkSource {
     return this.failures > 0;
   }
 
-  request(seed: number, cx: number, cz: number, erosion: boolean): void {
-    this.send({ type: 'chunk', jobId: this.nextJob++, seed, cx, cz, erosion }, 1);
+  request(seed: number, cx: number, cz: number, erosion: boolean, island: number): void {
+    this.send({ type: 'chunk', jobId: this.nextJob++, seed, cx, cz, erosion, island }, 1);
   }
 
   private send(req: WorkerRequest, attempts: number): void {

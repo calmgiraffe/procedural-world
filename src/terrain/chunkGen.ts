@@ -9,6 +9,8 @@ import { placeVegetation } from '../vegetation/placement.ts';
 
 export interface GeneratorOptions {
   erosion?: boolean;
+  /** Island size in m (see island.ts); 0 or absent is the infinite world. */
+  island?: number;
   /** Test hook: simulate a wider margin than strictly required. */
   marginOverride?: number;
   erosionParams?: ErosionParams;
@@ -21,6 +23,8 @@ export interface GeneratorOptions {
 export class ChunkGenerator {
   readonly seed: number;
   readonly erosion: boolean;
+  /** Island size in m after clamping, 0 for the infinite world. */
+  readonly island: number;
   readonly margin: number;
   readonly shape: TerrainShape;
   private readonly eroder: Eroder;
@@ -35,7 +39,8 @@ export class ChunkGenerator {
     this.erosion = opts.erosion ?? true;
     const params = opts.erosionParams ?? EROSION;
     this.margin = opts.marginOverride ?? (this.erosion ? erosionMargin(params) : 1);
-    this.shape = new TerrainShape(seed);
+    this.shape = new TerrainShape(seed, { island: opts.island ?? 0 });
+    this.island = this.shape.islandSize;
     this.eroder = new Eroder(params);
     this.size = CHUNK_SAMPLES + 2 * this.margin;
     const n = this.size * this.size;

@@ -60,6 +60,7 @@ Keyboard caveats:
 | Parameter | Meaning |
 |---|---|
 | `?seed=12345` | world seed. Text works too (`?seed=hello`). If missing, a random seed is chosen and written to the URL. |
+| `island=2000` | island size: the edge of its square in meters (1000–16000, default 2000). `island=0` is the infinite world. |
 | `time=18.5` | start time of day in hours |
 | `pos=x,z` or `pos=x,y,z` | start position in meters |
 | `shadows=0`, `reflections=0`, `vegetation=0`, `hdr=0`, `msaa=N`, `erosion=0` | turn individual features off, for comparisons |
@@ -88,6 +89,7 @@ The height at a world point is built in layers:
 - **Mountain belts:** a mask chooses where ranges run. Inside it, ridged noise builds foothills and crests up to about 1.5 km, with a separate field for peaks and saddles.
 - **Hills and detail:** derivative-damped hills, plus small-scale detail.
 - **Coast flattening:** heights near sea level are compressed so gentle coasts form beaches, while steep coasts stay cliffs.
+- **Island mode** (`island.ts`, on by default): a warped, rounded mask on the continents makes one island inside a square of the chosen size. Relief fades towards most shores into beaches, and a seeded noise keeps cliffs along some stretches. The climate becomes a straight gradient across the island, so it always has a cold end and a hot end.
 
 The low-frequency fields (continents, warp, mountain mask, climate) are evaluated on a 16 m grid and interpolated, which saves most of the noise cost. All fields are pure functions of world position.
 

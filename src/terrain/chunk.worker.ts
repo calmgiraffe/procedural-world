@@ -16,8 +16,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>): void => {
   const req = event.data;
   if (req.type !== 'chunk') return;
   try {
-    if (!generator || generator.seed !== req.seed || generator.erosion !== req.erosion) {
-      generator = new ChunkGenerator(req.seed, { erosion: req.erosion });
+    if (!generator || generator.seed !== req.seed || generator.erosion !== req.erosion || generator.island !== req.island) {
+      generator = new ChunkGenerator(req.seed, { erosion: req.erosion, island: req.island });
     }
     const data = generator.generate(req.cx, req.cz);
     reply({ type: 'chunk', jobId: req.jobId, data }, chunkTransferables(data));

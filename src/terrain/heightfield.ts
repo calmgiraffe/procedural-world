@@ -3,6 +3,7 @@ import { deriveSeed, hash3, toUnit } from '../core/rng.ts';
 import { Simplex2 } from '../noise/simplex.ts';
 import { clamp, dampedFbm, fbm, lerp, ridged, smoothstep } from '../noise/fbm.ts';
 import { BiomeRegions } from '../biomes/regions.ts';
+import { IslandMask, normalizeIslandSize } from './island.ts';
 import {
   BIOME_DESERT,
   BIOME_GRASSLAND,
@@ -47,21 +48,23 @@ const F_MOIST = 5;
 const F_FOREST = 6;
 const F_VARIATION = 7;
 const F_PEAK = 8;
+/** Island mode: scale on hills, mountains and detail near the coast (1 inland and in the infinite world). */
+const F_RELIEF = 9;
 /** Fields up to here are the base fields; the rest feed the biome modifiers. */
-const BASE_FIELD_COUNT = 9;
+const BASE_FIELD_COUNT = 10;
 /**
  * Weights of the biomes that change the shape: grassland and tundra from the
  * wide shape blend (they damp relief, which moves heights a lot), the rest
  * from the region weights.
  */
-const F_W_GRASSLAND = 9;
-const F_W_TUNDRA = 10;
-const F_W_DESERT = 11;
-const F_W_MESA = 12;
-const F_W_MARSH = 13;
+const F_W_GRASSLAND = 10;
+const F_W_TUNDRA = 11;
+const F_W_DESERT = 12;
+const F_W_MESA = 13;
+const F_W_MARSH = 14;
 /** Mesa from the wide shape blend: its lift and relief damping ramp over that width. */
-const F_WS_MESA = 14;
-const FIELD_COUNT = 15;
+const F_WS_MESA = 15;
+const FIELD_COUNT = 16;
 
 /** Mean of ridged(·, 8 octaves) and of its square, measured over many samples; used to damp relief around its mean. */
 const RIDGE_MEAN = 0.262;
@@ -135,8 +138,17 @@ export interface ClimateSample {
   variation: number;
 }
 
+export interface ShapeOptions {
+  /** Island size in m (see island.ts); 0 or absent is the infinite world. */
+  island?: number;
+}
+
 export class TerrainShape {
   readonly seed: number;
+  /** Island size in m, 0 for the infinite world. */
+  readonly islandSize: number;
+  /** The island's coastline mask, or null in the infinite world. */
+  readonly island: IslandMask | null;
   private readonly continent: Simplex2;
   private readonly warpX: Simplex2;
   private readonly warpZ: Simplex2;
@@ -170,8 +182,10 @@ export class TerrainShape {
   private readonly regionScratch = new Float64Array(REGION_BIOME_COUNT);
   private readonly shapeScratch = new Float64Array(REGION_BIOME_COUNT);
 
-  constructor(seed: number) {
+  constructor(seed: number, opts: ShapeOptions = {}) {
     this.seed = seed;
+    this.islandSize = normalizeIslandSize(opts.island ?? 0);
+    this.island = this.islandSize > 0 ? new IslandMask(seed, this.islandSize) : null;
     const s = (salt: number): Simplex2 => new Simplex2(deriveSeed(seed, salt));
     this.continent = s(1);
     this.warpX = s(2);
@@ -198,10 +212,14 @@ export class TerrainShape {
     const side = hash3(ws, 2, 0, 0) & 1 ? -1 : 1;
     this.windX = (side * (1 - t * t)) / (1 + t * t);
     this.windZ = (side * 2 * t) / (1 + t * t);
-    this.regions = new BiomeRegions(seed, {
-      heightAt: (x, z) => this.baseHeightAt(x, z),
-      climateAt: (x, z) => this.climateAt(x, z),
-    });
+    this.regions = new BiomeRegions(
+      seed,
+      {
+        heightAt: (x, z) => this.baseHeightAt(x, z),
+        climateAt: (x, z) => this.climateAt(x, z),
+      },
+      { island: this.islandSize },
+    );
   }
 
   /**
@@ -209,8 +227,15 @@ export class TerrainShape {
    * fields always, the biome fields too when `biomes` is set.
    */
   private coarseFields(x: number, z: number, out: Float64Array, biomes: boolean): void {
-    const c = fbm(this.continent, x / 11000, z / 11000, 5) * 1.25 + 0.12;
+    let c = fbm(this.continent, x / 11000, z / 11000, 5) * 1.25 + 0.12;
+    let relief = 1;
+    if (this.island) {
+      const d = this.island.distanceAt(x, z);
+      relief = this.island.relief(x, z, d);
+      c = this.island.continent(c, d, relief);
+    }
     out[F_CONTINENT] = c;
+    out[F_RELIEF] = relief;
     out[F_WARP_X] = 360 * fbm(this.warpX, x / 3600, z / 3600, 3);
     out[F_WARP_Z] = 360 * fbm(this.warpZ, x / 3600, z / 3600, 3);
     const inland = smoothstep(0.0, 0.55, c);
@@ -258,7 +283,9 @@ export class TerrainShape {
     const plains = 3 + 50 * inland;
     let h = lerp(oceanFloor, plains, landBlend);
 
-    const hillAmp = lerp(7, 95, inland) * (0.35 + 0.65 * landBlend);
+    // Multiplying by exactly 1 (the infinite world) changes nothing.
+    const relief = f[F_RELIEF];
+    const hillAmp = lerp(7, 95, inland) * (0.35 + 0.65 * landBlend) * relief;
     const hills = hillAmp * dampedFbm(this.hills, qx / 1250, qz / 1250, 6, 0.6);
 
     const m = f[F_MOUNTAIN];
@@ -267,11 +294,11 @@ export class TerrainShape {
     if (m > 1e-4) {
       const r = ridged(this.ridges, qx / 4200, qz / 4200, 8);
       // Foothills at the edge of a belt, full ranges only in its core.
-      mountains = m * (90 + 90 * r) + m * m * f[F_PEAK] * 1000 * r * r;
-      if (biomes) mountainMean = m * (90 + 90 * RIDGE_MEAN) + m * m * f[F_PEAK] * 1000 * RIDGE_MEAN_SQ;
+      mountains = (m * (90 + 90 * r) + m * m * f[F_PEAK] * 1000 * r * r) * relief;
+      if (biomes) mountainMean = (m * (90 + 90 * RIDGE_MEAN) + m * m * f[F_PEAK] * 1000 * RIDGE_MEAN_SQ) * relief;
     }
 
-    const detail = (2.5 + 5 * m) * fbm(this.detail, qx0 / 190, qz0 / 190, 4);
+    const detail = (2.5 + 5 * m) * fbm(this.detail, qx0 / 190, qz0 / 190, 4) * relief;
     const base = h + hills + mountains + detail;
     if (!biomes) return coastFlatten(base);
 

@@ -8,6 +8,8 @@ export type WorkerRequest = {
   cx: number;
   cz: number;
   erosion: boolean;
+  /** Island size in m, 0 for the infinite world. */
+  island: number;
 };
 
 /** Messages from a generation worker back to the main thread. */

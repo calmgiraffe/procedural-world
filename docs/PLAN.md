@@ -22,6 +22,7 @@ When something fails:
 - [x] **A. Biomes:** ✅ A1 region map, weights and tests · ✅ A2 terrain shape modifiers · ✅ A3 materials and shaders · ✅ A4 vegetation, grass, fog and HUD
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
+- [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
 - [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
@@ -91,6 +92,21 @@ Everything below is **my draft**; we finalise each block together before its sta
     - grade ≤ 12% except on bridges
     - seams stay identical where a road crosses
   - Screenshots: 1 switchback, 1 bridge, 1 network aerial.
+- **D0. Island mode** (drafted and run on 2026-12-15 without a separate agreement round, at your request, "just do a 2x2 island")
+  - Unit tests (`tests/island.test.ts`, plus a seam test in `terrain.test.ts`) use seeds 12345, 777 and 31337 and island sizes of 2 and 3 km:
+    - `island=0` is the infinite world, bit-identical to before: hashes of heights, biome textures and climate for 6 chunks, recorded before the change.
+    - Sizes clamp to 1–16 km; 0 or less is infinite.
+    - Everything outside the square is sea at least 2 m deep, out to 1.5 × the size.
+    - Land covers 45–75% of the square and ≥ 85% of its core (normalised distance < 0.55).
+    - The size toggle works: a 3 km island has land beyond the 2 km square.
+    - Cold, temperate and hot each cover ≥ 10% of the land, and ≥ 4 region biomes are each dominant on ≥ 1% of it.
+    - Hot never touches cold on the island (no sample blends both, no neighbouring hot and cold cells), also at the 1 km minimum size.
+    - Spawn is on dry land inside the square, for 5 seeds.
+    - Coasts are mostly beaches: along 240 rays from the centre, ≤ 35% of shore points rise more than 20 m within 40 m inland, and the median rise is ≤ 15 m.
+    - Chunk borders across the coastline are bit-identical, and a wider erosion margin changes nothing.
+    - Heights don't depend on evaluation order and differ between seeds.
+  - `npm run verify` as always. Walktest, perf and all existing presets keep running on the infinite world (`island=0`), because their searches need alpine peaks, marsh and rainforest, which a small island may not have.
+  - Screenshots at 1024x576: `island-aerial` and `island-low`, with `--query=island=2000`.
 - **D. Towns**
   - Tests:
     - building counts match each size class
@@ -307,6 +323,18 @@ _(Each step adds what was decided or changed, with the date.)_
     | Shadows off | 0.02–0.04% | 0% |
 
     What remains with the sun moving is one re-rasterization of the edges per step.
+- **2026-12-15, D0: island mode** (new step for the battle-royale direction; you asked for a 2×2 km island with an easy size toggle).
+  - **Toggle:** `?island=N` sets the edge of the island's square in meters, and `?island=0` gives the infinite world back. The default is `ISLAND.defaultSize` = 2000 in `src/terrain/island.ts`. Sizes clamp to 1–16 km. All lengths scale with the size, so a 3 km island has the same character, only larger. The size travels with each chunk request, like `erosion`.
+  - **Coastline:** a mask on the continentalness field, applied before erosion (pure, seam-safe). The outline mixes a disc and a rounded square (`squareness` 0.35), bent by a ±0.2 domain warp at 0.45 × the size. Inland, continentalness is at least 0.15, so the core is land; out at sea it falls to −0.4. The shoreline sits near normalised distance 0.8.
+  - **Beaches:** without them, 30–60% of every coast was cliff (up to 100 m within 40 m). Hills, mountains and detail now fade out towards the shore (0.44 → 0.84 of the distance), and high ground sinks towards the inland floor there. A seeded noise keeps up to 65% of the relief along some stretches, so 9–31% of the coast stays cliff, depending on the seed.
+  - **Climate:** island mode replaces the climate poles with a straight gradient along a seeded axis, 9.5 °C from the centre to the square's edge, capped at 9.5 °C/km. Every island therefore has a cold end and a hot end: about 16–20% cold, 64–67% temperate and 14–19% hot land (8 seeds). The cap keeps two cells that share a sample (sites ≤ 842 m apart) under 8 °C apart, less than the 9 °C temperate class. The A1 rule that neighbouring sites differ by ≤ 3 °C doesn't hold on islands (up to about 6 °C), but hot still never touches cold. That is what the rule protected, and the island test checks it directly.
+  - **Results (2 km, 8 seeds):** land is 52–58% of the square (about 2.2 km²). Each seed has 5–7 region biomes covering ≥ 1% of the land. Mesa is rare, because it needs hot sites at least 70 m high. The highest peak varies by seed from about 70 to 450 m.
+  - **Infinite world unchanged:** the island factors multiply by exactly 1 there, and the golden-hash test proves the output is bit-identical.
+  - **Scripts:** `worldQuery()` in `scripts/browser.ts` adds `island=0` unless `--query` sets an island, so walktest, perf and the existing presets still test the infinite world.
+  - **For later stages:**
+    - One region plan can cover the whole island, which removes the region gates and the edge rules from D1 (see the 750 m question raised before D1).
+    - Town rules should be reconsidered for a 2 km map. 1.5 km spacing would leave room for only 1–2 towns.
+  - Verify passed: 46 unit tests, the walktest, and the perf gate with p99 16.8 ms in every phase, 0 long tasks and no mid-game shader compiles.
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

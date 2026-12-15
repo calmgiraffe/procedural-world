@@ -22,6 +22,7 @@
 import { deriveSeed, hash3, toUnit } from '../core/rng.ts';
 import { Simplex2 } from '../noise/simplex.ts';
 import { fbm } from '../noise/fbm.ts';
+import { islandTemperatureGradient } from '../terrain/island.ts';
 import {
   BIOME_DECIDUOUS,
   BIOME_DESERT,
@@ -86,8 +87,11 @@ export class TemperatureField {
   private readonly cos: number;
   private readonly sin: number;
   private readonly flip: number;
+  /** Island mode: °C per meter along (cos, sin); 0 uses the climate poles. */
+  readonly islandGradient: number;
 
-  constructor(seed: number) {
+  /** `islandSize` > 0 replaces the poles with a straight gradient across the island (see island.ts). */
+  constructor(seed: number, islandSize = 0) {
     this.seed = deriveSeed(seed, 40);
     // A seeded rotation without trig functions (whose last bits may differ
     // between engines): with t = tan(angle / 2) in [-1, 1], cos and sin are
@@ -97,10 +101,17 @@ export class TemperatureField {
     this.cos = (side * (1 - t * t)) / (1 + t * t);
     this.sin = (side * 2 * t) / (1 + t * t);
     this.flip = hash3(this.seed, 3, 0, 0) & 1;
+    this.islandGradient = islandSize > 0 ? islandTemperatureGradient(islandSize) : 0;
   }
 
   /** Sea-level temperature, °C. */
   at(x: number, z: number): number {
+    if (this.islandGradient > 0) {
+      const K = TEMPERATURE.clamp;
+      let t = this.islandGradient * (this.cos * x + this.sin * z);
+      t = t < -K ? -K : t > K ? K : t;
+      return TEMPERATURE.mid + t;
+    }
     const S = TEMPERATURE.poleSpacing;
     const J = TEMPERATURE.poleJitter;
     // Lattice coordinates; the origin maps to (1, 0.5), the midpoint between poles (0, 0) and (1, 0).
@@ -250,10 +261,10 @@ export class BiomeRegions {
   private qx = 0;
   private qz = 0;
 
-  constructor(seed: number, source: SiteSource) {
+  constructor(seed: number, source: SiteSource, opts: { island?: number } = {}) {
     this.seed = seed;
     this.source = source;
-    this.temperature = new TemperatureField(seed);
+    this.temperature = new TemperatureField(seed, opts.island ?? 0);
     this.siteSeed = deriveSeed(seed, 41);
     this.warpX = new Simplex2(deriveSeed(seed, 42));
     this.warpZ = new Simplex2(deriveSeed(seed, 43));

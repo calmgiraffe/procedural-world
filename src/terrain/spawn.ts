@@ -14,6 +14,8 @@ export interface SpawnPoint {
  */
 export function findSpawn(shape: TerrainShape, regions: BiomeRegions, maxRadius = 40000): SpawnPoint {
   const step = 96;
+  // On an island, search the island only (its square's half-diagonal).
+  if (shape.islandSize > 0) maxRadius = Math.min(maxRadius, shape.islandSize * 0.71);
   const w = new Float64Array(REGION_BIOME_COUNT);
   const rings = Math.ceil(maxRadius / step);
   for (let ring = 0; ring <= rings; ring++) {

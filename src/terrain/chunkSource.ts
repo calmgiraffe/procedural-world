@@ -10,7 +10,7 @@ export interface ChunkSource {
   /** How many requests should be outstanding at once to keep it busy. */
   readonly capacity: number;
   readonly inFlight: number;
-  request(seed: number, cx: number, cz: number, erosion: boolean): void;
+  request(seed: number, cx: number, cz: number, erosion: boolean, island: number): void;
   /** Moves finished chunks into `out`. Called once per frame. */
   poll(out: ChunkData[]): void;
   dispose(): void;
@@ -21,6 +21,7 @@ interface LocalJob {
   cx: number;
   cz: number;
   erosion: boolean;
+  island: number;
 }
 
 /** Generates on the main thread, at most `perPoll` chunks per frame. */
@@ -38,8 +39,8 @@ export class LocalChunkSource implements ChunkSource {
     return this.queue.length;
   }
 
-  request(seed: number, cx: number, cz: number, erosion: boolean): void {
-    this.queue.push({ seed, cx, cz, erosion });
+  request(seed: number, cx: number, cz: number, erosion: boolean, island: number): void {
+    this.queue.push({ seed, cx, cz, erosion, island });
   }
 
   poll(out: ChunkData[]): void {
@@ -47,8 +48,8 @@ export class LocalChunkSource implements ChunkSource {
       const job = this.queue.shift();
       if (!job) return;
       const g = this.generator;
-      if (!g || g.seed !== job.seed || g.erosion !== job.erosion) {
-        this.generator = new ChunkGenerator(job.seed, { erosion: job.erosion });
+      if (!g || g.seed !== job.seed || g.erosion !== job.erosion || g.island !== job.island) {
+        this.generator = new ChunkGenerator(job.seed, { erosion: job.erosion, island: job.island });
       }
       if (this.generator) out.push(this.generator.generate(job.cx, job.cz));
     }

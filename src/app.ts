@@ -71,6 +71,8 @@ export class App {
   private detailReady = false;
 
   private seed: number;
+  /** Island size in m, 0 for the infinite world; fixed for the session. */
+  private readonly island: number;
   private wireframe = false;
   private hudVisible = true;
   private lastNow = -1;
@@ -94,6 +96,7 @@ export class App {
 
   constructor(container: HTMLElement, params: WorldParams) {
     this.seed = params.seed;
+    this.island = params.island;
     this.engine = new Engine(container, params.dpr, params.quality.shadows, !params.quality.hdr && params.quality.msaa > 0);
     this.input = new Input(this.engine.canvas);
     this.hud = new Hud(container);
@@ -123,7 +126,7 @@ export class App {
     this.engine.onResize(resize);
     resize(this.engine.bufferSize.width, this.engine.bufferSize.height);
 
-    this.shape = new TerrainShape(this.seed);
+    this.shape = new TerrainShape(this.seed, { island: this.island });
     this.regions = this.shape.regions;
     this.spawn = findSpawn(this.shape, this.regions);
     this.chunks = new ChunkManager(
@@ -133,7 +136,7 @@ export class App {
       this.grids,
       createChunkSource(),
       this.seed,
-      { erosion: params.erosion },
+      { erosion: params.erosion, island: this.island },
     );
     this.vegetation = params.quality.vegetation ? new Vegetation(this.worldRoot, this.env.uniforms) : null;
     this.grass = this.vegetation
@@ -338,7 +341,7 @@ export class App {
   private setSeed(seed: number): void {
     this.seed = seed;
     writeSeedToUrl(seed);
-    this.shape = new TerrainShape(seed);
+    this.shape = new TerrainShape(seed, { island: this.island });
     this.regions = this.shape.regions;
     this.spawn = findSpawn(this.shape, this.regions);
     this.chunks.setSeed(seed);
@@ -455,6 +458,7 @@ export class App {
         const cs = this.chunks.stats();
         return {
           seed: this.seed,
+          island: this.island,
           renderer: this.engine.rendererName,
           fps: this.fps,
           frameMs: this.frameMsAvg,

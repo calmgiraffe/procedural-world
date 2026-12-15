@@ -3,7 +3,7 @@
 An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for rendering, Vite. All generation code (noise, terrain, erosion, biomes, vegetation, physics) is our own. See README.md for how the pipeline works.
 
 ## Commands
-- `npm run dev`: dev server at http://localhost:5173 (`?seed=N&debug=1` exposes `window.__world`)
+- `npm run dev`: dev server at http://localhost:5173 (`?seed=N&debug=1` exposes `window.__world`; `?island=N` sets the island size in m, default 2000, `0` is the infinite world)
 - `npm run build`: both tsconfigs type-checked, then `vite build` into `dist/`
 - `npm test`: Node unit tests in `tests/`. These cover chunk seams, determinism, erosion and vegetation.
 - `npm run walktest`: checks in the running app (headless Chrome): walking physics, collision, swimming
@@ -32,14 +32,14 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - Anything that changes terrain after erosion (planned rivers, roads, town pads) must be a deterministic per-sample function of world position.
   - It must also be applied to the padded margin.
   - The seam tests in `tests/terrain.test.ts` enforce this.
-- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/`, `sky/biomeAtmosphere.ts` and `vegetation/{placement,species,models}.ts`. They run in workers and in Node tests.
+- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `terrain/island.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/`, `sky/biomeAtmosphere.ts` and `vegetation/{placement,species,models}.ts`. They run in workers and in Node tests.
 - **Floating origin:** render space is world minus an origin that is a multiple of 1024 m; y is never shifted. Textures tile at sizes that divide 1024 m.
 - **Performance:** 60 FPS at 1440p on an M-series Mac. No per-frame allocations in hot paths. Every shader program is compiled at start-up (`App.warmUpShaders`); the perf gate fails if a program compiles mid-game.
 
 ## Code map
 - `src/app.ts`: wires the systems together, frame loop, debug API (`installDebugApi`)
 - `src/terrain/`:
-  - heightfield (`TerrainShape`), erosion, `chunkGen` (worker-side generation)
+  - heightfield (`TerrainShape`), `island` (island mask, coastal relief and size toggle), erosion, `chunkGen` (worker-side generation)
   - `workerPool` / `chunk.worker`, `chunkManager` (loading, LOD, upload budget)
   - `lodGrids` + `shaders/displace.glsl`, `terrainMaterial` + `shaders/terrain.frag.glsl`
 - `src/biomes/`:
@@ -57,6 +57,7 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
 - `scripts/`: Playwright shots, perf, walktest, verify. `tests/`: Node tests (no framework).
 
 ## Gotchas
+- Scripts (walktest, perf, shots) run on the infinite world (`island=0`) unless `--query=island=N` is given; their searches need biomes a small island may lack.
 - After teleporting the camera in a script, call `waitFrames(page, 3)` before `waitSettled`, or the old position still looks settled.
 - `smoothstep(a, b, x)` with `a >= b` is undefined in GLSL. Guard ranges.
 - Timer queries are unreliable on ANGLE Metal; measure with `npm run perf -- --unthrottled` instead.

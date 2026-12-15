@@ -26,6 +26,8 @@ export interface ChunkManagerOptions {
   uploadBudgetMs?: number;
   lod?: boolean;
   erosion?: boolean;
+  /** Island size in m (see island.ts), 0 for the infinite world. */
+  island?: number;
 }
 
 export interface ChunkStats {
@@ -79,6 +81,7 @@ export class ChunkManager {
   private readonly uploadBudgetMs: number;
   private readonly lodEnabled: boolean;
   private readonly erosion: boolean;
+  private readonly island: number;
   private seed: number;
   private missing = 0;
   private morphing = 0;
@@ -108,6 +111,7 @@ export class ChunkManager {
     this.uploadBudgetMs = opts.uploadBudgetMs ?? 2;
     this.lodEnabled = opts.lod ?? true;
     this.erosion = opts.erosion ?? true;
+    this.island = opts.island ?? 0;
   }
 
   get currentSeed(): number {
@@ -238,7 +242,7 @@ export class ChunkManager {
     for (let k = 0; k < free && k < cand.length; k++) {
       const c = cand[k];
       this.pending.add(chunkKey(c.cx, c.cz));
-      this.source.request(this.seed, c.cx, c.cz, this.erosion);
+      this.source.request(this.seed, c.cx, c.cz, this.erosion, this.island);
     }
   }
 

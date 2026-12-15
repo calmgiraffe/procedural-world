@@ -1,4 +1,5 @@
 import { hashString } from './rng.ts';
+import { ISLAND, normalizeIslandSize } from '../terrain/island.ts';
 
 /** Startup options read from the page URL. */
 export interface WorldParams {
@@ -11,6 +12,11 @@ export interface WorldParams {
   debug: boolean;
   /** `?erosion=0` disables the erosion pass (for comparisons). */
   erosion: boolean;
+  /**
+   * Island size in m (`?island=3000`), clamped to the allowed range; `?island=0` is the
+   * infinite world. Defaults to ISLAND.defaultSize.
+   */
+  island: number;
   /** Optional device-pixel-ratio override. */
   dpr: number | null;
   /** Rendering features (URL: shadows=0, reflections=0, hdr=0, msaa=N, vegetation=0), for comparisons. */
@@ -75,6 +81,7 @@ export function readParams(search: string): { params: WorldParams; seedWasProvid
       pos,
       debug: q.get('debug') === '1',
       erosion: q.get('erosion') !== '0',
+      island: normalizeIslandSize(parseNumber(q.get('island')) ?? ISLAND.defaultSize),
       dpr: parseNumber(q.get('dpr')),
       quality: {
         shadows: q.get('shadows') !== '0',

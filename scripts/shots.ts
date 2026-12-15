@@ -20,6 +20,7 @@ import {
   waitSettled,
   watchConsole,
   withWorld,
+  worldQuery,
 } from './browser.ts';
 
 interface Preset {
@@ -87,6 +88,9 @@ const PRESETS: Preset[] = [
   { name: 'border-rainforest', border: { a: 'rainforest', b: OTHER_LAND('rainforest') }, aboveGround: 220, yaw: 20, pitch: -20, back: 500, time: 13 },
   { name: 'walk-rainforest', border: { a: 'rainforest', b: null, minEach: 0.95 }, yaw: 30, pitch: 2, time: 12, mode: 'walk' },
   { name: 'walk-marsh', biome: 'marsh', yaw: 70, pitch: -3, time: 9.5, mode: 'walk' },
+  // Island mode (run with --query=island=2000): the whole island from above, and a low pass along its coast.
+  { name: 'island-aerial', fromSpawn: true, aboveGround: 1500, yaw: 0, pitch: -50, back: 1250, time: 11 },
+  { name: 'island-low', fromSpawn: true, aboveGround: 350, yaw: 135, pitch: -14, back: 900, time: 15.5 },
   { name: 'walk-taiga', border: { a: 'taiga', b: null, minEach: 0.95 }, yaw: 120, pitch: 0, time: 11, mode: 'walk' },
 ];
 
@@ -113,7 +117,7 @@ async function main(): Promise<void> {
   try {
     const page = await browser.newPage({ viewport: { width: width ?? 1600, height: height ?? 900 } });
     const log = watchConsole(page);
-    await page.goto(`${server.url}?seed=${seed}&debug=1${extraQuery ? `&${extraQuery}` : ''}`);
+    await page.goto(`${server.url}?seed=${seed}&debug=1${worldQuery(extraQuery)}`);
     await waitReady(page);
     const renderer = await withWorld(page, (api) => api.stats().renderer, null);
     console.log(`[shots] ${server.url}  seed=${seed}  WebGL: ${renderer}`);
