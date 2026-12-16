@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
+- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · ✅ D2b building look pass (added 2026-12-15) · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
@@ -126,6 +126,10 @@ Everything below is **my draft**; we finalise each block together before its sta
     - No plant or grass blade inside a footprint or on a street (overgrowth excepted, once D4 adds it).
     - Buildings are one draw call per chunk, and their shaders compile at start-up (covered by `npm run verify`).
     - Screenshots at 1024x576: 1 town aerial and 1 street-level view.
+  - **D2b: building look pass** (added and agreed 2026-12-15, after D2's buildings looked too plain)
+    - Shader: weathering per building (darker ground band, grime streaks, corner shading), duller and sun-faded colours, and glass that varies per pane and reflects the sky.
+    - Geometry: window frames, sills and glazing bars; shutters on some houses; open door leaves (sliding doors on barns), door frames and steps; corner boards and bands between storeys; a cornice, sign band and awning on shop fronts; chimneys; deeper eaves.
+    - Checks: `npm test` passes, and the triangle count per town chunk is logged (expect +30–50%). Screenshots at 1024x576: `town-street`, plus close-ups of a house, a shop front and the church. `npm run verify` passes.
   - **D3: walls, doorways and walking**
     - Walktest: a wall blocks walking; walking through a doorway gets you inside; every loot spot of a sampled town can be reached on foot from the street.
     - Walktest: upper floors are sealed (no way up).
@@ -471,7 +475,21 @@ _(Each step adds what was decided or changed, with the date.)_
   - **Screenshots** at 1024x576: `town-aerial` and `town-street` (presets found with the new `findTown` debug helper; `--query=island=2000`).
   - **Tests:** 4 new, 61 in all (+17 s).
   - Verify passed (run by you, 2026-12-15).
-- **2026-12-15, T1: tree variants, crowns, foliage lighting, stand ages** (built in a separate worktree, branch `trees-lowpoly`, while another session worked on D3).
+- **2026-12-15, D2b: building look pass** (`src/towns/`; you found D2's buildings too plain).
+  - **Weathering (shader):** a new per-vertex info attribute (uint16 × 4, in cm) carries the height above the floor, the position along the face, and the distances to the wall's corners. Each building's seed (in the normal's w byte) sets how weathered it is.
+    - Grime rises from the ground, streaks run down the walls, corners get darker and see less sky, and broad blotches of wear cover everything. Shingles get moss and metal roofs rust. Colours are sun-faded in the palettes and again by weathering.
+    - Patterns (brick, shingles, ribs, boards) now run along the face's own coordinate instead of world x/z, so they never depend on the floating origin.
+    - Glass varies per pane: clean and dark, dusty, or a curtain behind it. It reflects the sky with Fresnel and the sun.
+  - **Geometry:**
+    - Window frames standing 5 cm proud, sills, and glazing bars (2×2; the church 1×4, the school 3×2, wide shop and store windows 2×1). Two-thirds of houses, cottages and farmhouses have shutters, where they clear the other openings and the corners.
+    - Doors: a leaf swung 75–110° into the room, sliding doors pushed aside on the barn's track, concrete steps where there's no porch.
+    - Corner boards on clad walls and a band at each floor line.
+    - Shop, store and kiosk fronts: a cornice round the parapet and a sign band with lettered blocks in a contrasting colour. Half the shops have an awning.
+    - Three-quarters of the pitched-roof homes have a brick chimney. Eaves are 0.55 m (were 0.4), rakes 0.35 m, fascias 0.2 m. The church now has windows beside its door.
+  - **Triangles:** 35.3k in the busiest town chunk (14.7k in D2), about 1,070 per building or structure: +140%, more than the +30–50% expected. Most of it is the window parts, about 40 triangles per window. The views shot draw about 3 M triangles, so this is about 1% of a frame's triangles. The D4 town perf phase will measure it.
+  - **Screenshots** at 1024x576 (`--query=island=2000`): `town-street`, and the new close-ups `house-close`, `shop-close` and `church-close` (found with the new `findBuilding` debug helper).
+  - Verify: the perf gate failed, and you accepted that and asked to commit (2026-12-16). Not investigated. The gate flies over the infinite world, which has no buildings, and D2b changes only the building meshes and their shader.
+- **2026-12-15, T1: tree variants, crowns, foliage lighting, stand ages** (built in a separate worktree, branch `trees-lowpoly`, while another session did D2b).
   - **Variants:** 4 per tree species, each built from one seeded plan, so its full, simplified and distant models share a silhouette. The variant is `floor(tint × 4)` of the instance tint, and the colour tint is the fractional part. This keeps the 8-float instance layout and the species field unchanged; the decode is exact in float32, so the CPU (detail draws) and the shader (texture rows) agree. Detail draws went from 9 to 18 (one per species and variant); the model texture went from 54 to 216 rows.
   - **Broadleaf:** a leaning trunk that runs up into the crown, 3–4 limbs ending inside 9–13 overlapping lobes (big ones from 80-face icospheres). Lobe normals bend 55% toward the whole crown's ellipsoid, and colours darken toward its inside (baked occlusion). 516–632 triangles (was about 120).
   - **Conifer:** 6–8 tiers with ragged, drooping edges (alternate branch tips long and low) and an underside that slopes up to the trunk, lit at 70% of the needle colour instead of near-black. 281–361 triangles (was 84).

@@ -17,7 +17,7 @@ import {
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import type { TerrainChunk } from '../terrain/terrainChunk.ts';
-import type { TownMeshData } from './buildingMesh.ts';
+import { INFO_NONE, INFO_OFFSET_U, INFO_OFFSET_Y, type TownMeshData } from './buildingMesh.ts';
 import vertGlsl from './shaders/building.vert.glsl?raw';
 import fragGlsl from './shaders/building.frag.glsl?raw';
 
@@ -26,6 +26,7 @@ function geometryOf(t: TownMeshData): BufferGeometry {
   g.setAttribute('position', new BufferAttribute(t.positions, 3));
   g.setAttribute('aNormal', new BufferAttribute(t.normals, 4, true));
   g.setAttribute('aColor', new BufferAttribute(t.colors, 4, true));
+  g.setAttribute('aInfo', new BufferAttribute(t.info, 4));
   g.setIndex(new BufferAttribute(t.indices, 1));
   return g;
 }
@@ -43,6 +44,7 @@ export class Towns {
       vertexShader: vertGlsl,
       fragmentShader: `#include <common>\n#include <packing>\n#include <shadowmap_pars_fragment>\n${Environment.glsl}\n${fragGlsl}`,
       lights: true,
+      defines: { INFO_OFFSET_Y: INFO_OFFSET_Y.toFixed(1), INFO_OFFSET_U: INFO_OFFSET_U.toFixed(1), INFO_NONE: INFO_NONE.toFixed(1) },
       uniforms: { ...this.lights, ...world },
     });
     this.depth = new ShaderMaterial({
@@ -92,6 +94,7 @@ export class Towns {
     g.setAttribute('position', new BufferAttribute(new Float32Array(9), 3));
     g.setAttribute('aNormal', new BufferAttribute(new Int8Array(12), 4, true));
     g.setAttribute('aColor', new BufferAttribute(new Uint8Array(12), 4, true));
+    g.setAttribute('aInfo', new BufferAttribute(new Uint16Array(12), 4));
     const m = new Mesh(g, this.material);
     m.customDepthMaterial = this.depth;
     m.castShadow = true;

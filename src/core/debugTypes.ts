@@ -101,6 +101,12 @@ export interface WorldDebugApi {
   findMeadow(): (BiomeLocation & { yaw: number }) | null;
   /** The first site of a kind ('town', 'village', 'hamlet', 'lone') of the island plan; null before the plan is known or without one. */
   findTown(kind: string): TownLocation | null;
+  /**
+   * The `nth` building of a kind (house, shop, church, ...) of the island
+   * plan, towns first: its door (outside face) and the yaw (degrees) that
+   * looks at its front. Null before the plan is known or without one.
+   */
+  findBuilding(kind: string, nth?: number): { x: number; z: number; yaw: number; storeys: number } | null;
   /** Biome weights (region map plus overlays) by name; they sum to 1. */
   biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;
