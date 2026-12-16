@@ -962,3 +962,7 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
   - `TimeOfDay.speed` defaults to 0, so the clock stays at the start time (10:30, or `?time=N`). The T fast-forward key is gone.
   - The night sky, moon and night shading stay in the code, so `?time=` and the debug `setTime` still work for screenshots.
   - A fixed night mode may come later, so stages E and F keep their night features (lighthouse lantern, crickets, foghorn) for it.
+
+- **2026-12-16, light haze at 500 m** (you asked for haze that makes figures hard to see at about 500 m).
+  - `fogAmount` in `shaders/world.glsl` adds a haze term on top of the height fog: `HAZE_AMOUNT * (1 - exp(-(d / HAZE_DISTANCE)²))` with `HAZE_DISTANCE` 500 m and `HAZE_AMOUNT` 0.3. That is about 1% at 100 m, 19% at 500 m, and it levels off at 30% beyond about 1 km, so far hills stay visible. It's the same in every biome and on every setting.
+  - Shader-only, no new programs. Not measured, at your request.

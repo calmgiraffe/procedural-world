@@ -50,6 +50,9 @@ vec3 underwaterMurk() {
   return waterScatter() * 1.4;
 }
 
+const float HAZE_DISTANCE = 500.0;
+const float HAZE_AMOUNT = 0.3;
+
 // Height-attenuated exponential fog, plus a fade to sky before the load radius.
 float fogAmount(vec3 worldPos, float dist) {
   float camY = cameraPosition.y;
@@ -71,6 +74,11 @@ float fogAmount(vec3 worldPos, float dist) {
   // Thick haze flattens distance into painted layers.
   opticalDepth *= 1.9;
   float f = 1.0 - exp(-opticalDepth);
+  // Light haze that lowers contrast around 500 m (a figure there blends into
+  // the ground) and then levels off at HAZE_AMOUNT, so far hills stay visible.
+  float r = dist / HAZE_DISTANCE;
+  float haze = HAZE_AMOUNT * (1.0 - exp(-r * r));
+  f = 1.0 - (1.0 - f) * (1.0 - haze);
   float edge = smoothstep(uEdgeFade.x, uEdgeFade.y, length(worldPos.xz - cameraPosition.xz));
   return max(f, edge);
 }
