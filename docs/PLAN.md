@@ -28,6 +28,9 @@ When something fails:
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
 - [ ] **P. Performance** (added 2026-12-16; you found the app too slow on your MacBook Air M4): ✅ P1 cheaper tree shadows, shorter tree detail range, 2× MSAA
+- [ ] **R. Island roads** (added 2026-12-16; the island version of C): R1 road network in the island plan (pure) · R2 grading overlay, road surface and clearance
+- [ ] **G. Countryside** (added 2026-12-16; cover between sites): G1 prop system and countryside plan (pure) · G2 rendering and collision · G3 roadside props and cover tuning
+- Order from here (agreed 2026-12-16): R1 → R2 → D3 → G1 → G2 → G3 → D4. Upper floors stay sealed for now; you'll revisit them later. G needs D3's wall-segment collision. D4's fences and cars use G's prop system.
 
 ## Verification per stage (to be agreed before each stage)
 Everything below is **my draft**; we finalise each block together before its stage starts. `npm run verify` always runs as well.
@@ -164,6 +167,44 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Screenshots: the same 4 presets, before and after (shot at the script default, 1600x900).
     - No new shader programs mid-game (perf gate), and `npm test`.
     - `npm run verify` (you run it). The vsync gate is unchanged.
+
+- **R. Island roads** (**agreed 2026-12-16**). Unit tests in `tests/roads.test.ts` use seeds 12345, 777 and 31337 at island sizes of 1, 2 and 3 km. Thresholds are fixed: if a check fails, the code changes, not the check.
+  - **R1: road network (pure)**
+    - Connected: every town, village and hamlet lies on one road network. Every farmhouse and barn has a track to it. Cabins have none.
+    - Grade: ≤ 12% on roads and ≤ 16% on tracks, sampled every 2 m along each smoothed profile.
+    - Curves: centreline radius ≥ 25 m on roads and ≥ 12 m on tracks, except at junctions.
+    - Clearance: road surfaces stay ≥ 2 m from every building footprint and structure, and ≥ 15 m from the sea.
+    - Joins: each road meets its settlement's main street at an end, within 1 cm of the street's height there.
+    - Detour: between any two settlements joined directly, the road is ≤ 2× the straight distance.
+    - Determinism: two builds of the plan are equal. Planning time in Node rises ≤ 150 ms at 2 km (now 160–210 ms).
+  - **R2: grading, surface and clearance**
+    - Seams: for a chunk pair crossed by a road (found by search per world), heights, normals and mask bytes match exactly. The same chunks with a wider margin are identical.
+    - Grading: the drawn surface on the centreline is within 5 cm of the profile, level across the road within 2 cm, and cut or fill is ≤ 4 m.
+    - No plant or grass blade on a road or within its clearance.
+    - Walktest: walk 60 m along a road across a chunk border. No step of more than 0.3 m, and no stop.
+    - Screenshots at 1024x576 (`--query=island=2000`): `road-aerial`, `road-ground` (eye level on a road), `road-town` (a road meeting the town), `road-track` (a track to a lone building).
+    - Perf: roads are terrain shading and add no texture read or draw call. Triangles at `island-low` and `town-aerial` stay within 2%. Chunk generation time per chunk rises ≤ 20%. Vsync gate unchanged.
+
+- **G. Countryside** (**agreed 2026-12-16**). Unit tests in `tests/countryside.test.ts` use seeds 12345, 777 and 31337 at 2 km (cover check also at 1 and 3 km). Thresholds are fixed, except the cover target, which you tune (below).
+  - **Cover** (the stage's main check, run in G1 on the plan and again in G3 on the full result):
+    - Cover means anything a standing player can hide behind: an object at least 1.2 m tall and 0.6 m wide. That covers buildings, walls, fences of boards or stone, wrecks, rock outcrops, sheds, hay bales and tree trunks.
+    - Open land is sampled every 4 m: everything above the beach band and below the snow line, not water, not streets or roads. At each sample, distance to the nearest cover: p95 ≤ the cover target, maximum ≤ 1.7 × the target.
+    - **The cover target is yours to tune** (you weren't sure about the numbers). It is one constant, `COVER_TARGET` = 35 m in `src/world/countryside.ts`, and `?cover=N` overrides it in the browser to try a value without editing code. Scatter density aims at it and the test checks against it, so changing it never breaks a test. The plan is a pure function of (seed, island size, cover target).
+    - Before G, the same numbers are measured and logged, so the gain is visible.
+  - **G1: prop system and countryside plan (pure)**
+    - Props never stand on a road, street, footprint or door path, or within 1.5 m of a door.
+    - Fences and walls leave a gap at least 2 m wide every ≤ 40 m along their length. A flood fill on a 2 m grid, with props as blockers, reaches every door from a road.
+    - Determinism: two builds are equal. Every prop is in exactly one chunk. The same chunks with a wider margin are identical.
+    - Budget: ≤ 25k prop triangles in the busiest chunk.
+  - **G2: rendering and collision**
+    - Props join their chunk's merged building mesh (no extra draw calls), or are instanced, with at most one draw per prop kind.
+    - Walktest: the player is stopped by a stone wall, a fence, a rock outcrop and a wreck, and passes through a fence gap.
+    - Screenshots at 1024x576 (`--query=island=2000`): `countryside-low` (the `island-low` view), `fields-ground`, `walls-ground`, `rocks-ground`.
+    - Perf: triangles at `island-low`, `walk-forest` and `town-aerial` rise ≤ 15%, draw calls ≤ +10. No mid-game shader compiles. Vsync gate unchanged.
+  - **G3: roadside props and tuning**
+    - Telephone poles along roads (45 m apart), guardrails where the ground beside a road drops more than 4 m, wrecked cars on and beside roads, signposts at junctions.
+    - The cover check passes on the full result, trees included.
+    - Screenshots: `road-ground` and `countryside-low` again, before and after.
 
 ### Later: the battle-royale game (not yet staged)
 Discussed on 2026-12-15. Each becomes a stage with agreed checks before it starts:
@@ -532,6 +573,13 @@ _(Each step adds what was decided or changed, with the date.)_
   - **Look** (screenshots `p1-before` / `p1-after`): from the air, trees past about 250 m lose their ground shadows. At eye level, trees at 80–120 m show the simplified crowns.
   - `npm run build` and `npm test` (65) pass. You ran `npm run verify` and it passed (2026-12-16).
 
+- **2026-12-16, stages R and G agreed** (drafted after you found the map too empty for a battle royale).
+  - **R. Island roads** replaces C on the island. C stays as written for the infinite world.
+  - **Tracks:** farmhouses and barns only. Cabins stay off the network, so some loot is remote.
+  - **Cover target:** you weren't sure about 35 m, so it's one constant, `COVER_TARGET`, with a `?cover=N` URL override. Its test follows the constant.
+  - **Order:** R1 → R2 → D3 → G1 → G2 → G3 → D4.
+  - **Upper floors:** stay sealed for now; you'll revisit them later.
+
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:
 - 7 biomes chosen by climate thresholds
@@ -754,6 +802,53 @@ Branch roads to the dam, lighthouse and mine come from Stage C. Landmark candida
   - I'll try to download CC0 or public-domain files (birds, insects, frogs, footsteps, creaks, metal) into `public/audio/`. Each licence is checked on its source page first: Kenney packs, Wikimedia Commons, OpenGameArt CC0.
   - Each file is listed in `AUDIO_CREDITS.md` with URL, author and licence.
   - Anything I can't get falls back to a synthesized placeholder at runtime. `AUDIO_CREDITS.md` and `public/audio/manifest.json` will list which files to drop in.
+
+
+### R. Island roads (draft 2026-12-16)
+Stage C was designed for the infinite world: 8 km regions, gates on their edges, a 32 m routing grid. The island is planned once as a whole (D0, D1), so roads are planned with it, the way D got an island version. C stays as written for the infinite world, which has no towns.
+- **Network** (in `planIsland`, after sites are placed; pure, in `src/world/roads.ts`):
+  - Roads: a minimum spanning tree over towns, villages and hamlets, plus up to 2 loop edges where they cut the trip between two settlements by at least 40%.
+  - Tracks: each farmhouse and barn gets a track to the nearest road or street. Neighbouring ones may share one. Cabins get none, so some loot stays off the network (decided 2026-12-16).
+  - Each road ends at an end of its settlement's main street, so towns open onto the country.
+- **Routing:** A* on the 16 m planning grid with the 16 directions of `HALF_TURN_DIRECTIONS`.
+  - Cost = length × (1 + k·max(0, grade − 4%)²), with a hard 12% limit on roads and 16% on tracks. Switchbacks appear on hills.
+  - Forbidden: the sea and 15 m from it, alpine snow, building footprints and lots. Marsh costs extra.
+  - Cells already used by a road cost less, so roads merge into trunks instead of running side by side.
+- **Shape:** the grid path is smoothed into a polyline (minimum radius 25 m on roads, 12 m on tracks). Its height profile follows Layer 0, smoothed and grade-limited, sampled at 8 m nodes like a street's.
+- **Surface:**
+  - Roads are 7 m wide and paved (cracked asphalt, faded centre line).
+  - Tracks are 3.5 m wide dirt, with ruts.
+  - Shoulders blend into the terrain over the pads' skirts. Cut and fill are capped at 4 m, and routing avoids anything deeper.
+- **Terrain (chunk overlay):** a new pad kind, `PAD_ROAD`: capsule segments along the polyline, levelled to the profile. It is applied after erosion, in pad order, to the padded margin too, like the existing pads. The surface mask's R channel (distance to the nearest street) and B channel (paved) now include roads. Its A channel, reserved for road age, carries wear: worse away from towns.
+- **Vegetation and grass:** cleared from the road and its shoulders, through the existing `padsBlock` and `grassAllowed`.
+- **Later:** when B (rivers) exists, A* may cross a river only where it is narrow, with a bridge cost. Bridges belong to E.
+
+### G. Countryside (draft 2026-12-16)
+The land between sites is where a battle royale's fights happen, and today the island has nothing there but grass and trees (the `island-low` preset shows it). This stage adds cover at two scales, so a player is never far from somewhere to hide.
+- **Prop system (G1, pure):** prop kinds with modular, seeded geometry, built in workers and merged into each chunk's existing mesh, like buildings (`towns/buildingMesh.ts`). Each prop is owned by the chunk holding its anchor point. Each prop records:
+  - its collision: circles for rocks and bales, wall segments (from D3) for fences, walls and wrecks
+  - whether it is hard cover, for later bullet checks
+- **Planned props** (in the island plan, pure; listed per chunk like buildings):
+  - **Farmsteads:** around farmhouses, barns and villages, 2–6 field parcels split off the land beside them. Each parcel is bounded by a fence, hedgerow or dry-stone wall, chosen by biome, with gaps for gates. Fields get crops or a ploughed tint (through the surface mask), and hay bales or a shed.
+  - **Road edges:** fence or wall runs along stretches of road near farms. Wrecked cars and signposts come in G3.
+  - **Ruins:** a few roofless stone shells and wall fragments on open ground. They are cover, not loot sites.
+- **Scattered props** (per sample, in the vegetation workers, like plants; seeded by world position only):
+  - rock outcrops and boulder clusters (bigger than today's rocks, with collision), fallen logs, lone sheds
+  - Density rises where the plan's cover map says land is open, aiming at `COVER_TARGET` (see the Stage G checks). The plan computes that map on its 16 m grid from buildings, planned props and Layer 0 tree density, so scattered cover goes where it is needed and stays light inside forests.
+- **Per biome:**
+
+  | Biome | Mostly |
+  |---|---|
+  | grassland | fields, board fences, hay bales, stone walls, lone trees |
+  | deciduous | hedgerows, stone walls, fallen logs, sheds |
+  | taiga | fallen logs, boulders, hunting stands |
+  | tundra | boulder fields, stone ruins |
+  | desert, mesa | rock outcrops, wrecks, ruined adobe walls |
+  | marsh | boardwalks and reeds (concealment, not cover) |
+  | rainforest | fallen logs (already dense) |
+
+- **G3, along roads:** telephone poles (45 m apart, with wires), guardrails on fills, wrecked cars, signposts at junctions. The prop parts of C's original design move here.
+- **D4 reuses it:** D4's fences, rusted cars and poles in towns use this prop system instead of their own.
 
 ---
 
