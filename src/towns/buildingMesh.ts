@@ -23,8 +23,9 @@
  * Pure module (no three).
  */
 import { CHUNK_SIZE } from '../config.ts';
-import { type Building, type BuildingKind, type Furniture, WALL } from '../world/buildings.ts';
+import { type Building, type Furniture, WALL } from '../world/buildings.ts';
 import type { Rect } from '../world/geometry.ts';
+import { FRONT, type Opening, type Side, openings, porchPosts, sides } from '../world/openings.ts';
 import type { Site, Structure } from '../world/towns.ts';
 
 export const MAT_PLAIN = 0;
@@ -355,116 +356,7 @@ function baseLook(b: Building): BaseLook {
   }
 }
 
-// --- Openings -----------------------------------------------------------------
-
-/** An opening in a wall face: u along the face, y absolute. */
-interface Opening {
-  u0: number;
-  u1: number;
-  y0: number;
-  y1: number;
-  door: boolean;
-  /** On the ground floor (seen from inside too). */
-  ground: boolean;
-  /** Glazing: panes across and up. */
-  cols: number;
-  rows: number;
-}
-
-interface WindowSpec {
-  width: number;
-  sill: number;
-  head: number;
-  spacing: number;
-  /** Panes across and up. */
-  cols?: number;
-  rows?: number;
-}
-
-const WINDOWS: Record<BuildingKind, WindowSpec> = {
-  house: { width: 0.9, sill: 0.9, head: 2.2, spacing: 2.8 },
-  cottage: { width: 0.8, sill: 0.9, head: 2.1, spacing: 2.6 },
-  farmhouse: { width: 0.9, sill: 0.9, head: 2.2, spacing: 2.8 },
-  cabin: { width: 0.7, sill: 1.0, head: 2.0, spacing: 2.6 },
-  shop: { width: 1.0, sill: 0.9, head: 2.4, spacing: 2.6 },
-  church: { width: 1.1, sill: 1.6, head: 5.0, spacing: 3.6, cols: 1, rows: 4 },
-  store: { width: 2.4, sill: 0.6, head: 3.0, spacing: 3.4, cols: 2, rows: 1 },
-  school: { width: 1.6, sill: 0.9, head: 2.7, spacing: 2.6, cols: 3, rows: 2 },
-  gas: { width: 2.0, sill: 0.6, head: 2.5, spacing: 3.0, cols: 2, rows: 1 },
-  barn: { width: 0.8, sill: 3.4, head: 4.2, spacing: 4.5 },
-};
-
-/** Faces of the walls: 0 front (a = +ha), 1 back, 2 right (b = +hb), 3 left. */
-const FRONT = 0;
-const BACK = 1;
-
-interface Side {
-  /** Point at u = 0 on the outer face, the direction of u, the outward normal. */
-  pa: number;
-  pb: number;
-  ta: number;
-  tb: number;
-  na: number;
-  nb: number;
-  /** u range of the outer face. */
-  u0: number;
-  u1: number;
-}
-
-function sides(b: Building): Side[] {
-  const { ha, hb } = b;
-  return [
-    { pa: ha, pb: 0, ta: 0, tb: 1, na: 1, nb: 0, u0: -hb, u1: hb },
-    { pa: -ha, pb: 0, ta: 0, tb: 1, na: -1, nb: 0, u0: -hb, u1: hb },
-    { pa: 0, pb: hb, ta: 1, tb: 0, na: 0, nb: 1, u0: -ha, u1: ha },
-    { pa: 0, pb: -hb, ta: 1, tb: 0, na: 0, nb: -1, u0: -ha, u1: ha },
-  ];
-}
-
-/** Window centres along a face of length `length` (u from −length/2), clear of the corners. */
-function windowCentres(length: number, spec: WindowSpec): number[] {
-  const usable = length - 1.8;
-  if (usable < spec.width) return [];
-  const n = Math.floor((usable - spec.width) / spec.spacing) + 1;
-  const out: number[] = [];
-  for (let k = 0; k < n; k++) out.push((k - (n - 1) / 2) * spec.spacing);
-  return out;
-}
-
-function openings(b: Building, side: number, s: Side): Opening[] {
-  const F = b.floor;
-  const sh = b.storeyHeight;
-  const out: Opening[] = [];
-  const spec = WINDOWS[b.kind];
-  const d = b.door;
-  const length = s.u1 - s.u0;
-  if (side === FRONT) out.push({ u0: d.offset - d.width / 2, u1: d.offset + d.width / 2, y0: F, y1: F + d.height, door: true, ground: true, cols: 1, rows: 1 });
-  for (let st = 0; st < b.storeys; st++) {
-    const base = F + st * sh;
-    let spec2 = spec;
-    // Display windows, under the sign band.
-    if (b.kind === 'shop' && side === FRONT && st === 0) spec2 = { width: 2.2, sill: 0.5, head: 2.45, spacing: 3.2, cols: 2, rows: 1 };
-    // The church has no windows at the back; the store and the gas kiosk big ones at the front only; the barn none at the back.
-    if (b.kind === 'church' && side === BACK) continue;
-    if ((b.kind === 'store' || b.kind === 'gas') && side !== FRONT && st === 0 && length > 6) spec2 = { width: 1.0, sill: 1.2, head: 2.4, spacing: 5, cols: 2, rows: 1 };
-    if (b.kind === 'barn' && side === BACK) continue;
-    for (const c of windowCentres(length, spec2)) {
-      const w = spec2.width;
-      if (side === FRONT && st === 0 && Math.abs(c - d.offset) < w / 2 + d.width / 2 + 0.35) continue;
-      out.push({
-        u0: c - w / 2,
-        u1: c + w / 2,
-        y0: base + spec2.sill,
-        y1: base + Math.min(spec2.head, sh - 0.35),
-        door: false,
-        ground: st === 0,
-        cols: spec2.cols ?? 2,
-        rows: spec2.rows ?? 2,
-      });
-    }
-  }
-  return out;
-}
+// --- Openings (layout in world/openings.ts) ------------------------------
 
 interface Band {
   y0: number;
@@ -963,10 +855,7 @@ function porch(m: MeshBuilder, b: Building, L: Look): void {
   const top = F + b.storeys * b.storeyHeight;
   const attach = b.storeys > 1 ? F + b.storeyHeight - 0.05 : Math.min(top - 0.5, top - b.roofPitch * EAVE - 0.05);
   const front = attach - 0.32;
-  const post = 0.14;
-  const posts = [-hb + 0.12, hb - 0.12 - post];
-  if (hb > 4) posts.push(-post / 2);
-  for (const pb of posts) m.box(a1 - 0.12 - post, a1 - 0.12, pb, pb + post, deck, front, L.trim, MAT_PLAIN);
+  for (const [p0, p1, q0, q1] of porchPosts(b)) m.box(p0, p1, q0, q1, deck, front, L.trim, MAT_PLAIN);
   // Shed roof.
   const e = 0.25;
   const n: P3 = [0.32 / b.porch, 0, 1];

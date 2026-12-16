@@ -961,3 +961,4 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
 - **2026-12-16, day/night cycle removed** (you asked: battle-royale matches are short, so always daytime).
   - `TimeOfDay.speed` defaults to 0, so the clock stays at the start time (10:30, or `?time=N`). The T fast-forward key is gone.
   - The night sky, moon and night shading stay in the code, so `?time=` and the debug `setTime` still work for screenshots.
+  - A fixed night mode may come later, so stages E and F keep their night features (lighthouse lantern, crickets, foghorn) for it.
