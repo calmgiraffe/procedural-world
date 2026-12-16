@@ -957,3 +957,7 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
   - New `shots` presets `house-inside` and `house-inside-turned` (inside the door of the second house). Screenshots `shadow-before` / `shadow-after`, plus `house-close` and `walk-forest` checked for acne.
   - **Trees** (`vegetation/species.ts`): simplified trees cast shadows to 400 m (`SIMPLE_SHADOW_END`, was 250), and conifer, broadleaf and jungle switch to the 18-vertex distant model at 800 m (was 520). Then, at your request, full detail 80 → 150 m for the same species (P1 had cut it from 120; not measured, at your request). Triangles per frame, before → with shadows to 400 m and distant at 800 m: forest-aerial 2.71 → 2.81 M (+3.8%), walk-forest 2.17 → 2.26 M (+4.1%), walk-taiga 2.29 → 2.36 M (+2.7%). At 100 m detail they were 3.03 / 2.40 / 2.45 M. Screenshots `trees-before`, `trees-after`, `trees-100`.
   - `npm run build` and `npm test` (72) pass. `npm run verify` wasn't run before the commit (you asked to commit).
+
+- **2026-12-16, day/night cycle removed** (you asked: battle-royale matches are short, so always daytime).
+  - `TimeOfDay.speed` defaults to 0, so the clock stays at the start time (10:30, or `?time=N`). The T fast-forward key is gone.
+  - The night sky, moon and night shading stay in the code, so `?time=` and the debug `setTime` still work for screenshots.

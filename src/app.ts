@@ -273,7 +273,6 @@ export class App {
     const r = this.engine.renderer;
     r.info.reset();
     // Sky LUT, light and exposure for this frame.
-    this.env.time.fastForward = this.input.isDown('KeyT');
     this.env.update(dt, r, pp.y);
     this.env.updateBiomeFog(this.biomeWeightsAt(pp.x, pp.z, this.fogBiomeScratch), dt);
     r.toneMappingExposure = this.env.exposure;

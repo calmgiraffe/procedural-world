@@ -1,6 +1,6 @@
 # Procedural World
 
-An infinite, seeded 3D landscape that runs in the browser. It has continents, eroded mountain ranges and eleven biomes, from rainforest and marsh to mesas and snowy peaks, plus animated water, a day/night sky, vegetation and grass. You can fly over it or walk on it.
+An infinite, seeded 3D landscape that runs in the browser. It has continents, eroded mountain ranges and eleven biomes, from rainforest and marsh to mesas and snowy peaks, plus animated water, a daytime sky (the clock is frozen at 10:30), vegetation and grass. You can fly over it or walk on it.
 
 It is written in TypeScript. Three.js only draws. All noise, terrain, erosion, biome, vegetation and physics code is written from scratch in this repository, and there are no other runtime dependencies.
 
@@ -38,7 +38,6 @@ Click the page to capture the mouse. Press Esc to release it.
 | Mouse wheel | change flying speed | |
 | **G** | switch to walking (from high up you land straight on the ground) | switch to flying |
 | **R** | new random seed (the URL is updated) | |
-| **T** (hold) | fast-forward time | |
 | **F** | wireframe; terrain is coloured by level of detail | |
 | **H** | hide/show the HUD | |
 

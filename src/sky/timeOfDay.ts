@@ -4,14 +4,14 @@ import { Vector3 } from 'three';
 const ARC_TILT = (35 * Math.PI) / 180;
 
 /**
- * The world clock. Hours run from 0 to 24; by default one game minute passes
- * per real second (a full day in 24 minutes); holding T runs one game hour
- * per second.
+ * The world clock. Hours run from 0 to 24. The clock is frozen by default
+ * (always daytime; matches are short, so there is no day/night cycle); the
+ * debug API's `setTime` can still move or run it for screenshots.
  */
 export class TimeOfDay {
   hours: number;
   /** Game hours per real second. */
-  speed = 1 / 60;
+  speed = 0;
   fastForward = false;
 
   constructor(hours = 10.5) {

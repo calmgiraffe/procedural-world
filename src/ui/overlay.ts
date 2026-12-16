@@ -6,7 +6,6 @@ const CONTROLS: [string, string][] = [
   ['Wheel', 'fly speed'],
   ['G', 'toggle fly / walk'],
   ['R', 'new random seed'],
-  ['T', 'fast-forward time (hold)'],
   ['F', 'wireframe'],
   ['H', 'hide / show HUD'],
 ];
