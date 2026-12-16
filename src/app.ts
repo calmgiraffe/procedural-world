@@ -28,6 +28,8 @@ import { Grass, GRASS_LAYER } from './vegetation/grass.ts';
 import { Towns } from './towns/townRenderer.ts';
 import { worldX, worldZ } from './world/geometry.ts';
 import { findRoadSpot } from './world/roadSpots.ts';
+import { BOX_STRIDE, buildingProbe, SiteColliders } from './world/collision.ts';
+import type { IslandPlan } from './world/islandPlan.ts';
 
 const DEG = Math.PI / 180;
 const MAX_SAMPLES = 4000;
@@ -96,7 +98,10 @@ export class App {
   private readonly walkWorld: WalkWorld = {
     groundHeight: (x, z) => this.chunks.heightAt(x, z),
     obstacles: (x, z, range, out) => this.vegetation?.obstacles(x, z, range, out) ?? 0,
+    boxes: (x, z, range, out) => this.colliders()?.query(x, z, range, out) ?? 0,
   };
+  /** Collision boxes of the island plan's sites, built once the plan is known. */
+  private siteColliders: { plan: IslandPlan; colliders: SiteColliders } | null = null;
 
   constructor(container: HTMLElement, params: WorldParams) {
     this.seed = params.seed;
@@ -355,6 +360,13 @@ export class App {
     this.towns.setWireframe(on);
   }
 
+  private colliders(): SiteColliders | null {
+    const plan = this.chunks.plan;
+    if (!plan) return null;
+    if (this.siteColliders?.plan !== plan) this.siteColliders = { plan, colliders: new SiteColliders(plan.sites) };
+    return this.siteColliders.colliders;
+  }
+
   private setSeed(seed: number): void {
     this.seed = seed;
     writeSeedToUrl(seed);
@@ -482,6 +494,21 @@ export class App {
           yaw: (Math.atan2(b.ax, b.az) * 180) / Math.PI,
           storeys: b.storeys,
         };
+      },
+      buildingProbe: (kind, nth = 0) => {
+        const sites = [...(this.chunks.plan?.sites ?? [])].sort((p, q) => Number(q.kind === 'town') - Number(p.kind === 'town'));
+        const b = sites.flatMap((s) => s.buildings).filter((o) => o.kind === kind)[nth];
+        return b ? buildingProbe(b) : null;
+      },
+      boxes: (x, z, range) => {
+        const raw: number[] = [];
+        const n = this.walkWorld.boxes(x, z, range, raw);
+        const out: { x: number; z: number; ax: number; az: number; ha: number; hb: number; y0: number; y1: number }[] = [];
+        for (let i = 0; i < n; i++) {
+          const k = i * BOX_STRIDE;
+          out.push({ x: raw[k], z: raw[k + 1], ax: raw[k + 2], az: raw[k + 3], ha: raw[k + 4], hb: raw[k + 5], y0: raw[k + 6], y1: raw[k + 7] });
+        }
+        return out;
       },
       findRoad: (kind, where) => {
         const plan = this.chunks.plan;

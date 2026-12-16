@@ -6,8 +6,8 @@
  * Ground contact and eye height, walking and sprinting speed, the jump arc,
  * sliding off slopes too steep to stand on, tree trunks blocking the way,
  * floating and diving in deep water, the biome the HUD reports in a marsh,
- * the G toggle, and (on a 2 km island) a walk along a road across a chunk
- * border. Exits non-zero if any check fails or the page logs
+ * the G toggle, and (on a 2 km island) a house: in through its doorway, no
+ * way up, and a wall and a window that block. Exits non-zero if any check fails or the page logs
  * errors.
  */
 import type { Page } from 'playwright';
@@ -313,30 +313,42 @@ async function main(): Promise<void> {
     const afterG2 = await withWorld(page, (api) => api.stats().mode, null);
     check(afterG !== before && afterG2 === before, 'G toggles fly / walk', `${before} -> ${afterG} -> ${afterG2}`);
 
-    // --- island roads: walk 60 m along a road across a chunk border ---
+    // --- D3 buildings (2 km island): doorways, walls, windows, no way up ---
+    // (The road walk along a chunk border is off while town and road generation is redone.)
     await page.goto(`${server.url}?seed=${seed}&debug=1&time=10${worldQuery('island=2000')}`);
     await waitReady(page);
-    const handle = await page
-      .waitForFunction(() => window.__world?.findRoad('road', 'straight') ?? window.__world?.findRoad('track', 'straight') ?? null, null, { timeout: 30_000 })
-      .catch(() => null);
-    const stretch = handle ? await withWorld(page, (api) => api.findRoad('road', 'straight') ?? api.findRoad('track', 'straight'), null) : null;
-    if (stretch) {
-      await place(page, stretch.x, stretch.z, stretch.yaw);
-      const roadWalk = await record(page, 14_500, ['KeyW']);
-      const moving = roadWalk.filter((s) => s.t > 700);
-      let maxStep = 0;
-      for (let i = 1; i < roadWalk.length; i++) maxStep = Math.max(maxStep, Math.abs(roadWalk[i].y - roadWalk[i - 1].y));
-      const slowest = Math.min(...moving.map((s) => s.speedXZ));
-      const end = roadWalk[roadWalk.length - 1];
-      const walked = Math.hypot(end.x - stretch.x, end.z - stretch.z);
-      const cx0 = Math.floor(stretch.x / 256);
-      const cz0 = Math.floor(stretch.z / 256);
-      const crossed = Math.floor(end.x / 256) !== cx0 || Math.floor(end.z / 256) !== cz0;
-      check(walked >= 60 && crossed, 'walks 60 m along a road across a chunk border', `${walked.toFixed(1)} m from (${stretch.x.toFixed(0)}, ${stretch.z.toFixed(0)}), border crossed: ${crossed}`);
-      check(maxStep <= 0.3, 'no step over 0.3 m on the road', `largest change of eye height between frames ${maxStep.toFixed(3)} m`);
-      check(slowest > 3.5 && moving.every((s) => s.grounded), 'no stop on the road', `slowest ${slowest.toFixed(2)} m/s, grounded in ${moving.filter((s) => s.grounded).length}/${moving.length} frames`);
+    await page.waitForFunction(() => window.__world?.buildingProbe('house') ?? null, null, { timeout: 30_000 }).catch(() => null);
+    const probe = await withWorld(page, (api) => api.buildingProbe('house'), null);
+    if (probe) {
+      const local = (x: number, z: number): [number, number] => [(x - probe.x) * probe.ax + (z - probe.z) * probe.az, -(x - probe.x) * probe.az + (z - probe.z) * probe.ax];
+      const inside = (x: number, z: number): boolean => {
+        const [a, b] = local(x, z);
+        return Math.abs(a) < probe.ha - 0.25 && Math.abs(b) < probe.hb - 0.25;
+      };
+      // Through the doorway.
+      await place(page, probe.door.x, probe.door.z, probe.door.yaw);
+      const enter = await record(page, 2500, ['KeyW']);
+      const e = enter[enter.length - 1];
+      check(inside(e.x, e.z), 'walks through a doorway into a house', `ended at local (${local(e.x, e.z).map((v) => v.toFixed(2)).join(', ')}), half size ${probe.ha} × ${probe.hb}`);
+      // No way up: jump around inside; the feet never rise more than a jump above the floor.
+      const hop = await record(page, 2500, ['KeyW', 'Space']);
+      const highest = Math.max(...hop.map((s) => s.y - EYE)) - probe.floor;
+      check(highest < 1.3 && hop.every((s) => inside(s.x, s.z)), 'upper floors are sealed (no way up from inside)', `feet at most ${highest.toFixed(2)} m above the floor, stayed inside: ${hop.every((s) => inside(s.x, s.z))}`);
+      // A solid wall and a window stop you at the outer face.
+      for (const [label, spot] of [['a wall', probe.wall], ['a window', probe.window]] as const) {
+        if (!spot) {
+          check(false, `${label} blocks walking`, 'no such spot on the house');
+          continue;
+        }
+        await place(page, spot.x, spot.z, spot.yaw);
+        const push = await record(page, 1500, ['ControlLeft', 'KeyW']);
+        const p = push[push.length - 1];
+        const travelled = Math.hypot(p.x - spot.x, p.z - spot.z);
+        // Started 1.2–1.5 m out; the body (0.35 m) stops at the face.
+        check(!inside(p.x, p.z) && travelled < 1.5 - 0.3 && push.slice(-10).every((s) => s.speedXZ < 0.5), `${label} blocks walking`, `moved ${travelled.toFixed(2)} m, final speed ${p.speedXZ.toFixed(2)} m/s`);
+      }
     } else {
-      check(false, 'walks 60 m along a road across a chunk border', 'no straight stretch found');
+      check(false, 'walks through a doorway into a house', 'no house on the island');
     }
 
     if (log.errors.length) {

@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · ✅ D2b building look pass (added 2026-12-15) · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
+- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · ✅ D2b building look pass (added 2026-12-15) · ✅ D3 walls, doorways, breakable-window data and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
@@ -135,9 +135,10 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Shader: weathering per building (darker ground band, grime streaks, corner shading), duller and sun-faded colours, and glass that varies per pane and reflects the sky.
     - Geometry: window frames, sills and glazing bars; shutters on some houses; open door leaves (sliding doors on barns), door frames and steps; corner boards and bands between storeys; a cornice, sign band and awning on shop fronts; chimneys; deeper eaves.
     - Checks: `npm test` passes, and the triangle count per town chunk is logged (expect +30–50%). Screenshots at 1024x576: `town-street`, plus close-ups of a house, a shop front and the church. `npm run verify` passes.
-  - **D3: walls, doorways and walking**
-    - Walktest: a wall blocks walking; walking through a doorway gets you inside; every loot spot of a sampled town can be reached on foot from the street.
+  - **D3: walls, doorways and walking** (windows that can break added at your request, 2026-12-16)
+    - Walktest: a wall blocks walking; walking through a doorway gets you inside; a ground-floor window blocks walking.
     - Walktest: upper floors are sealed (no way up).
+    - Unit test (moved from the walktest, to keep it fast): a flood fill through the collision boxes reaches every loot spot of the 2 km town (seed 12345) from the street side of its door; a broken window keeps only its sill, and mending restores it.
   - **D4: decay, props, tint and perf**
     - A new perf `town` phase at street level in the large town. Unthrottled p50 ≤ the `ground` baseline + 15%. The vsync gate is unchanged (p99 ≤ 18 ms, no frame over 25 ms, no long tasks, no mid-game shader compiles).
     - Screenshots at 1024x576: street-level and aerial views of each size class, plus a desert town and a forest town.
@@ -966,3 +967,14 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
 - **2026-12-16, light haze at 500 m** (you asked for haze that makes figures hard to see at about 500 m).
   - `fogAmount` in `shaders/world.glsl` adds a haze term on top of the height fog: `HAZE_AMOUNT * (1 - exp(-(d / HAZE_DISTANCE)²))` with `HAZE_DISTANCE` 500 m and `HAZE_AMOUNT` 0.3. That is about 1% at 100 m, 19% at 500 m, and it levels off at 30% beyond about 1 km, so far hills stay visible. It's the same in every biome and on every setting.
   - Shader-only, no new programs. Not measured, at your request.
+
+- **2026-12-16, D3: walls, doorways, breakable windows and walking collision.**
+  - **Shared layout:** where doors and windows go moved from `towns/buildingMesh.ts` to `world/openings.ts` (pure), so the drawn walls and the collision come from the same code. The mesh output is unchanged. Porch posts too (`porchPosts`).
+  - **Window ids:** every window has an id within its building, its index in `windowsOf(b)` (faces front, back, right, left; storeys bottom up; along the face). `windowKey(site, building, window)` names one window on the island. Ids are a pure function of the plan, so nothing new is stored in it.
+  - **Collision** (`world/collision.ts`, `SiteColliders`): oriented boxes with a height range, in a 16 m grid index built on the main thread once the plan is known. Boxes: wall runs along each face's centre line, with gaps at the door and at ground-floor windows; one box per ground-floor window, up to its head; furniture up to its height; porch posts; and structure pillars, pumps and water-tower legs. `WalkWorld.boxes` feeds them to the controller, which pushes the body out while its 1.8 m height overlaps a box's range. Queries allocate nothing.
+  - **Breaking (hook only):** `SiteColliders.setBroken(key)` cuts a window's box down to its sill, which blocks walking but not a jump. Nothing calls it yet, and the glass is still always drawn. Hiding broken glass (a per-window flag the building shader reads) comes with the stage that breaks windows.
+  - **Upper floors** are sealed by construction: walking stands only on terrain, so the feet never get more than a jump (1.1 m) above the ground floor.
+  - **Not done:** the porch deck is drawn 0.1 m above the pad, so feet sink 10 cm on porches. Footstep surfaces wait for stage F.
+  - **Tests (kept light, at your request):** road tests are off while you redo town and road generation (`tests/run.ts`; the walktest's road walk is removed too). New: `tests/collision.test.ts` (1 test, about 1 s) and four walktest checks on the 2 km island's first house. Debug API: `buildingProbe(kind, nth)` and `boxes(x, z, range)`.
+  - `npm run build`, `npm test` (66) and `npm run walktest` pass.
+  - Commit `1b03610` (from the parallel session) already held this step's `buildingMesh.ts` edit without `world/openings.ts`, so it doesn't build on its own; the D3 commit completes it.

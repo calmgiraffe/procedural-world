@@ -1,6 +1,7 @@
 import { Vector3 } from 'three';
 import { SEA_LEVEL } from '../config.ts';
 import type { Input } from '../core/input.ts';
+import { BOX_STRIDE } from '../world/collision.ts';
 
 /** Eye height above the feet, m. */
 export const EYE_HEIGHT = 1.7;
@@ -24,6 +25,8 @@ const SNAP_DOWN = 0.25;
 /** Velocity lost per second while sliding down ground too steep to stand on. */
 const SLIDE_FRICTION = 1.5;
 const PLAYER_RADIUS = 0.35;
+/** Height of the body from the feet, for boxes with a height range, m. */
+const BODY_HEIGHT = 1.8;
 /** Water deeper than this at the player's position means swimming. */
 const SWIM_DEPTH = 1.3;
 /** Floating: eye this far above the surface. */
@@ -37,6 +40,8 @@ export interface WalkWorld {
   groundHeight(x: number, z: number): number | null;
   /** Writes solid obstacles near (x, z) as x, z, radius triples; returns how many. */
   obstacles(x: number, z: number, range: number, out: number[]): number;
+  /** Writes oriented boxes near (x, z) (see BOX_STRIDE in world/collision.ts); returns how many. */
+  boxes(x: number, z: number, range: number, out: number[]): number;
 }
 
 /**
@@ -49,6 +54,8 @@ export class WalkController {
   swimming = false;
   private readonly obstacleData: number[] = [];
   private obstacleCount = 0;
+  private readonly boxData: number[] = [];
+  private boxCount = 0;
   private jumpQueued = false;
   private readonly wish = { x: 0, z: 0, speed: 0 };
 
@@ -63,6 +70,7 @@ export class WalkController {
 
   update(dt: number, input: Input, eye: Vector3, yaw: number, world: WalkWorld): void {
     this.obstacleCount = world.obstacles(eye.x, eye.z, 6, this.obstacleData);
+    this.boxCount = world.boxes(eye.x, eye.z, 6, this.boxData);
     if (input.wasPressed('Space')) this.jumpQueued = true;
     this.readWish(input, yaw);
     const steps = Math.max(1, Math.ceil(dt / STEP - 1e-6));
@@ -164,6 +172,7 @@ export class WalkController {
     eye.y += v.y * h;
     eye.z += v.z * h;
     this.pushOutOfObstacles(eye);
+    this.pushOutOfBoxes(eye);
 
     // --- ground contact ---
     const g2 = world.groundHeight(eye.x, eye.z) ?? ground;
@@ -212,6 +221,64 @@ export class WalkController {
       const nz = dz / d;
       eye.x += nx * (min - d);
       eye.z += nz * (min - d);
+      const into = this.velocity.x * nx + this.velocity.z * nz;
+      if (into < 0) {
+        this.velocity.x -= into * nx;
+        this.velocity.z -= into * nz;
+      }
+    }
+  }
+
+  /**
+   * Walls, windows and furniture: oriented boxes push the player out of
+   * their footprint while the body overlaps their height range, and absorb
+   * the velocity into them.
+   */
+  private pushOutOfBoxes(eye: Vector3): void {
+    const o = this.boxData;
+    const R = PLAYER_RADIUS;
+    for (let i = 0; i < this.boxCount; i++) {
+      const k = i * BOX_STRIDE;
+      const feet = eye.y - EYE_HEIGHT;
+      if (feet >= o[k + 7] || feet + BODY_HEIGHT <= o[k + 6]) continue;
+      const ax = o[k + 2];
+      const az = o[k + 3];
+      const ha = o[k + 4];
+      const hb = o[k + 5];
+      const dx = eye.x - o[k];
+      const dz = eye.z - o[k + 1];
+      const a = dx * ax + dz * az;
+      const b = -dx * az + dz * ax;
+      const ea = a - Math.max(-ha, Math.min(ha, a));
+      const eb = b - Math.max(-hb, Math.min(hb, b));
+      const d2 = ea * ea + eb * eb;
+      if (d2 >= R * R) continue;
+      let na: number;
+      let nb: number;
+      let push: number;
+      if (d2 > 1e-12) {
+        const d = Math.sqrt(d2);
+        na = ea / d;
+        nb = eb / d;
+        push = R - d;
+      } else {
+        // Centre inside the box: out through the nearest side.
+        const pa = ha - Math.abs(a);
+        const pb = hb - Math.abs(b);
+        if (pa < pb) {
+          na = a < 0 ? -1 : 1;
+          nb = 0;
+          push = pa + R;
+        } else {
+          na = 0;
+          nb = b < 0 ? -1 : 1;
+          push = pb + R;
+        }
+      }
+      const nx = na * ax - nb * az;
+      const nz = na * az + nb * ax;
+      eye.x += nx * push;
+      eye.z += nz * push;
       const into = this.velocity.x * nx + this.velocity.z * nz;
       if (into < 0) {
         this.velocity.x -= into * nx;

@@ -2,6 +2,7 @@
  * Types for the `window.__world` debug API used by the Playwright scripts.
  * Shared by the app and by scripts/ (type-only).
  */
+import type { BuildingProbe } from '../world/collision.ts';
 
 export type PlayerMode = 'fly' | 'walk';
 
@@ -107,6 +108,10 @@ export interface WorldDebugApi {
    * looks at its front. Null before the plan is known or without one.
    */
   findBuilding(kind: string, nth?: number): { x: number; z: number; yaw: number; storeys: number } | null;
+  /** Spots to test the `nth` building of a kind (towns first): its door, a solid wall and a window (see world/collision.ts). */
+  buildingProbe(kind: string, nth?: number): BuildingProbe | null;
+  /** Collision boxes (walls, windows, furniture, posts, structure parts) near a position. */
+  boxes(x: number, z: number, range: number): { x: number; z: number; ax: number; az: number; ha: number; hb: number; y0: number; y1: number }[];
   /**
    * A spot on a road or track of the island plan (see world/roadSpots.ts:
    * 'mid', 'town', 'yard' or 'straight') and the yaw (degrees) to look along
