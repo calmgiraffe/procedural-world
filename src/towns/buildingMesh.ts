@@ -218,33 +218,40 @@ function mix32(v: number, salt: number): number {
 
 // --- Colours ------------------------------------------------------------------
 
+// One disciplined palette (after mid-century illustration): muted, earthy
+// bases for walls and roofs, and a few saturated accents (red, blue, mustard,
+// deep green) kept for small parts (doors, shutters, signs, awnings, trim).
+const ACCENT_RED: Color = [178, 52, 48];
+const ACCENT_BLUE: Color = [70, 110, 150];
+const ACCENT_MUSTARD: Color = [210, 160, 60];
+const ACCENT_GREEN: Color = [50, 96, 70];
+const ACCENT_CREAM: Color = [236, 230, 214];
+const ACCENT_DARK: Color = [44, 42, 40];
+
 const PAINT: readonly Color[] = [
-  [236, 232, 220],
-  [226, 214, 180],
-  [214, 200, 150],
-  [170, 190, 200],
-  [160, 176, 150],
-  [190, 186, 178],
-  [205, 172, 152],
-  [140, 152, 162],
+  [232, 220, 190], // cream
+  [214, 176, 110], // ochre
+  [196, 160, 120], // tan
+  [158, 168, 130], // sage
+  [140, 160, 170], // dusty blue
+  [190, 120, 90], // terracotta
+  [176, 168, 152], // warm grey
 ];
 const SHINGLE: readonly Color[] = [
-  [70, 70, 72],
-  [92, 74, 62],
-  [110, 54, 46],
-  [72, 84, 96],
-  [74, 88, 70],
+  [72, 78, 86], // slate
+  [108, 62, 48], // rust brown
+  [78, 82, 62], // dark olive
+  [62, 60, 58], // charcoal
 ];
 const METAL_ROOF: readonly Color[] = [
-  [122, 126, 128],
-  [128, 54, 42],
-  [96, 104, 98],
+  [120, 124, 122],
+  [140, 70, 50],
+  [98, 104, 86],
 ];
 const BRICK: readonly Color[] = [
-  [150, 78, 60],
-  [168, 118, 88],
-  [128, 124, 118],
-  [160, 84, 64],
+  [160, 82, 62],
+  [176, 112, 80],
+  [140, 74, 58],
 ];
 const TRIM_LIGHT: Color = [238, 236, 230];
 const TRIM_DARK: Color = [64, 60, 56];
@@ -257,34 +264,10 @@ const TAR: Color = [62, 62, 64];
 const DECK: Color = [128, 102, 76];
 const DARK: Color = [26, 26, 28];
 
-const SHUTTER: readonly Color[] = [
-  [46, 62, 48],
-  [34, 36, 40],
-  [44, 56, 78],
-  [104, 44, 38],
-  [224, 220, 208],
-];
-const DOOR: readonly Color[] = [
-  [104, 74, 50],
-  [52, 72, 56],
-  [128, 46, 40],
-  [214, 210, 198],
-  [40, 40, 44],
-  [62, 78, 104],
-];
-const SIGN: readonly Color[] = [
-  [150, 52, 44],
-  [44, 74, 110],
-  [52, 92, 62],
-  [214, 200, 160],
-  [36, 36, 38],
-];
-const AWNING: readonly Color[] = [
-  [140, 48, 42],
-  [52, 88, 70],
-  [56, 74, 112],
-  [170, 140, 80],
-];
+const SHUTTER: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, ACCENT_GREEN, ACCENT_DARK, ACCENT_CREAM];
+const DOOR: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, [120, 82, 54], ACCENT_GREEN, ACCENT_MUSTARD, ACCENT_DARK];
+const SIGN: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, ACCENT_MUSTARD, ACCENT_CREAM, ACCENT_DARK];
+const AWNING: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, ACCENT_MUSTARD, ACCENT_GREEN];
 const CONCRETE: Color = [150, 148, 142];
 
 /** Sun-faded: partway to grey, a little darker. */
@@ -313,20 +296,23 @@ interface Look {
   chimney: boolean;
 }
 
-/** Colours and details of a building, from its seeded variant bits; colours sun-faded. */
+/**
+ * Colours and details of a building, from its seeded variant bits. Walls and
+ * roofs are a little sun-faded; accents stay strong so they read.
+ */
 function look(b: Building): Look {
   const base = baseLook(b);
   const h = mix32(b.variant, 0x9e3779b9);
   const homely = b.kind === 'house' || b.kind === 'cottage' || b.kind === 'farmhouse';
   return {
     ...base,
-    wall: faded(base.wall),
-    roof: faded(base.roof, 0.2),
-    trim: faded(base.trim, 0.15),
-    shutters: homely && (h & 3) !== 0 ? faded(pick(SHUTTER, h >>> 2)) : null,
-    door: faded(pick(DOOR, h >>> 5)),
-    sign: faded(pick(SIGN, h >>> 8)),
-    awning: b.kind === 'shop' && ((h >>> 11) & 1) === 1 ? faded(pick(AWNING, h >>> 12)) : null,
+    wall: faded(base.wall, 0.15),
+    roof: faded(base.roof, 0.1),
+    trim: faded(base.trim, 0.05),
+    shutters: homely && (h & 3) !== 0 ? faded(pick(SHUTTER, h >>> 2), 0.05) : null,
+    door: faded(pick(DOOR, h >>> 5), 0.05),
+    sign: faded(pick(SIGN, h >>> 8), 0.05),
+    awning: b.kind === 'shop' && ((h >>> 11) & 1) === 1 ? faded(pick(AWNING, h >>> 12), 0.05) : null,
     chimney: (homely || b.kind === 'cabin') && b.roof !== 'flat' && ((h >>> 14) & 3) !== 0,
   };
 }
@@ -353,12 +339,12 @@ function baseLook(b: Building): BaseLook {
     case 'store':
       return { wall: r0 & 1 ? [176, 158, 130] : [146, 144, 138], wallMat: MAT_BRICK, roof: TAR, roofMat: MAT_PLAIN, trim: TRIM_DARK };
     case 'school':
-      return { wall: [160, 84, 64], wallMat: MAT_BRICK, roof: pick(SHINGLE, r1), roofMat: MAT_SHINGLE, trim: TRIM_LIGHT };
+      return { wall: [160, 82, 62], wallMat: MAT_BRICK, roof: pick(SHINGLE, r1), roofMat: MAT_SHINGLE, trim: TRIM_LIGHT };
     case 'gas':
-      return { wall: [232, 232, 228], wallMat: MAT_PLAIN, roof: TAR, roofMat: MAT_PLAIN, trim: [178, 42, 38] };
+      return { wall: [232, 232, 228], wallMat: MAT_PLAIN, roof: TAR, roofMat: MAT_PLAIN, trim: ACCENT_RED };
     case 'barn':
       return {
-        wall: r0 & 1 ? [140, 48, 38] : [122, 112, 100],
+        wall: r0 & 1 ? [150, 56, 44] : [128, 116, 98],
         wallMat: MAT_BOARDS,
         roof: pick(METAL_ROOF, r1),
         roofMat: MAT_METAL,

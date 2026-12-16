@@ -3,7 +3,7 @@
  *
  *   npm run shots -- <stage> [--only=a,b] [--preview] [--seed=N] [--size=1600x900]
  *                            [--query=erosion=0&time=8]   (extra URL parameters)
- *                            [--reflections=0]             (sky-only water reflection)
+ *                            [--reflections=1]             (planar water mirror; off by default)
  *
  * Writes screenshots/<stage>/<preset>.png and exits non-zero if the page
  * logged errors (shader compile failures, exceptions, ...).
@@ -120,7 +120,7 @@ async function main(): Promise<void> {
   const [width, height] = (arg('size') ?? '1600x900').split('x').map(Number);
   const usePreview = process.argv.includes('--preview');
   const extraQuery = arg('query');
-  const reflections = arg('reflections') !== '0';
+  const reflections = arg('reflections') === '1';
   const outDir = path.join(ROOT, 'screenshots', stage);
   await mkdir(outDir, { recursive: true });
 

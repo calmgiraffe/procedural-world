@@ -282,9 +282,12 @@ void main() {
     shadow = getSunShadow(sunShadowMap[0], sunLightShadows[0], 0);
   #endif
   float ao = mix(0.72, 1.0, cavity) * mix(1.0, 0.8, smoothstep(0.5, 1.0, flow)) * mix(1.0, 0.7, canopyFar);
-  // Detail normals can't light a surface whose macro normal faces away.
+  // Highlights (snow, wet marsh): detail normals can't light a surface whose macro normal faces away.
   float ndl = max(dot(Nf, uLightDir), 0.0) * smoothstep(-0.02, 0.12, dot(N, uLightDir));
-  vec3 color = albedo * (uLightColor * ndl * shadow + hemiAmbient(Nf) * ao);
+  // Painted look: light mostly by the broad shape, little of the detail normal.
+  vec3 Ns = normalize(mix(N, Nf, 0.3));
+  float mask = smoothstep(-0.3, 0.0, dot(N, uLightDir));
+  vec3 color = albedo * (uLightColor * styleSun(dot(Ns, uLightDir), shadow * mask) + hemiAmbient(Ns) * mix(0.85, 1.0, ao) * 0.62);
   float snowAmt = gw.w * (1.0 - rockW);
   float sheen = marshWet * (1.0 - canopyFar);
   if (snowAmt > 0.01 || sheen > 0.01) {

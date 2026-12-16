@@ -486,7 +486,7 @@ export class Vegetation {
         const shape = src[o + 7];
         let r: number;
         if (species === SP_CONIFER) r = 0.3 * scale;
-        else if (species === SP_BROADLEAF) r = 0.36 * scale;
+        else if (species === SP_BROADLEAF) r = 0.48 * scale;
         else if (species === SP_PALM) r = 0.24 * scale;
         else if (species === SP_CACTUS) r = 0.34 * scale;
         else if (species === SP_JUNGLE) r = 0.5 * scale;

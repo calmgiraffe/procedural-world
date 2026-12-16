@@ -1,6 +1,6 @@
-// Water surface at sea level: scrolling ripple normals, Fresnel reflection
-// (the planar mirror pass, or the sky where it is skipped), sun and moon
-// glint, shoreline foam from the depth atlas, and fog.
+// Water surface at sea level, painted: flat colour stepped by depth, lit like
+// the land, a sky sheen at grazing angles (the planar mirror pass only with
+// ?reflections=1), flecks of sun sparkle, crisp shoreline foam, and fog.
 //
 // Output is premultiplied: the seabed below (already darkened and tinted by
 // the water column in the terrain shader) shows through with 1 - alpha.
@@ -73,34 +73,44 @@ void main() {
     return;
   }
 
-  float NoV = clamp(dot(N, V), 0.0, 1.0);
+  // Painted water: flat colour in soft steps by depth (pale turquoise
+  // shallows, teal, deep blue), lit like the land, a tinted sky sheen at
+  // grazing angles instead of a mirror, and a crisp painted sun sparkle.
+  // Fresnel from calmed ripples, so the sheen reads as broad strokes.
+  vec3 Nl = normalize(vec3(N.x * 0.3, 1.0, N.z * 0.3));
+  float NoV = clamp(dot(Nl, V), 0.0, 1.0);
   float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+
+  float shadow = 1.0;
+  #if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0
+    shadow = getSunShadow(sunShadowMap[0], sunLightShadows[0], 0);
+  #endif
+  vec3 L = uLightDir;
+
+  float dStep = smoothstep(0.0, 1.0, depth / 1.2) * 0.34 + smoothstep(0.0, 1.0, (depth - 2.0) / 3.0) * 0.33 + smoothstep(0.0, 1.0, (depth - 7.0) / 8.0) * 0.33;
+  vec3 shallowCol = vec3(0.10, 0.30, 0.27);
+  vec3 midCol = vec3(0.030, 0.13, 0.15);
+  vec3 deepCol = vec3(0.012, 0.045, 0.085);
+  vec3 albedo = dStep < 0.5 ? mix(shallowCol, midCol, dStep * 2.0) : mix(midCol, deepCol, dStep * 2.0 - 1.0);
+  vec3 body = albedo * (uLightColor * styleSun(dot(Nl, L), shadow) + hemiAmbient(Nl) * 0.62);
 
   vec3 refl;
   if (uReflectionOn > 0.5) {
     vec2 ruv = vReflCoord.xy / vReflCoord.w + N.xz * 0.03 * smoothstep(0.0, 0.8, depth);
     refl = texture2D(uReflection, ruv).rgb;
   } else {
-    vec3 R = reflect(-V, N);
-    vec3 skyDir = normalize(vec3(R.x, abs(R.y), R.z));
+    vec3 R = reflect(-V, Nl);
+    vec3 skyDir = normalize(vec3(R.x, max(abs(R.y), 0.015), R.z));
     refl = skyRadiance(skyDir) * hazeTint(skyDir);
   }
-
-  float shadow = 1.0;
-  #if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0
-    shadow = getSunShadow(sunShadowMap[0], sunLightShadows[0], 0);
-  #endif
-
-  // Glint of the sun (or moon): GGX, rougher where the ripples are filtered away.
-  vec3 L = uLightDir;
+  vec3 color = mix(body, refl, F * 0.7);
+  // Sun sparkle: the ripple highlight cut into flat flecks.
   vec3 H = normalize(V + L);
-  float NoH = max(dot(N, H), 0.0);
-  float rough = mix(0.03, 0.14, smoothstep(30.0, 2000.0, dist));
-  float a2 = rough * rough;
-  float dd = NoH * NoH * (a2 - 1.0) + 1.0;
-  float D = a2 / (PI * dd * dd);
-  float Fh = 0.02 + 0.98 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-  vec3 glint = uLightColor * (D * Fh / (4.0 * max(NoV, 0.08))) * shadow * smoothstep(-0.02, 0.06, L.y);
+  float spark = smoothstep(0.55, 0.75, pow(max(dot(N, H), 0.0), 350.0 - 250.0 * smoothstep(50.0, 1500.0, dist)));
+  color += uLightColor * spark * 0.9 * shadow * smoothstep(-0.02, 0.06, L.y);
+  // The seabed shows through only in the shallows.
+  float alpha = mix(0.55, 1.0, smoothstep(0.3, 2.5, depth));
+  color *= alpha; // premultiplied
 
   // Shoreline foam: a ragged line at the waterline plus surges that roll in
   // toward the beach.
@@ -110,12 +120,11 @@ void main() {
   float surge = 0.5 + 0.5 * sin(6.2831853 * (depth * 0.55 + uTime * 0.11 + n1 * 0.9));
   float band = smoothstep(0.62, 0.92, surge) * (1.0 - smoothstep(0.3, 2.2, depth));
   float edge = 1.0 - smoothstep(0.05, 0.3 + 0.35 * n1, depth);
-  float foam = clamp(max(edge, band) * smoothstep(0.32, 0.62, n2 * 0.7 + n1 * 0.5), 0.0, 1.0);
+  // Crisp edged, like paint.
+  float foam = smoothstep(0.42, 0.5, max(edge, band) * smoothstep(0.32, 0.62, n2 * 0.7 + n1 * 0.5));
   foam *= 1.0 - smoothstep(500.0, 1500.0, dist);
   vec3 foamCol = vec3(0.80, 0.84, 0.86) * (uLightColor * max(L.y, 0.0) * shadow + uSkyAmbient);
 
-  vec3 color = refl * F + glint;
-  float alpha = F;
   color = mix(color, foamCol, foam);
   alpha = mix(alpha, 1.0, foam);
 

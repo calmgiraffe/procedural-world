@@ -26,6 +26,13 @@ float hash12(vec2 p) {
 void main() {
   gl_FragColor = vec4(texelFetch(tScene, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
   #include <tonemapping_fragment>
+  // Illustrative grade: a little richer, cool shadows, warm lights. Kept
+  // gentle: the palettes are muted on purpose so the accents stand out.
+  vec3 c = gl_FragColor.rgb;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = max(mix(vec3(l), c, 1.12), 0.0);
+  c *= mix(vec3(0.93, 0.97, 1.07), vec3(1.05, 1.0, 0.92), smoothstep(0.03, 0.45, l));
+  gl_FragColor.rgb = c;
   #include <colorspace_fragment>
   // Dither away 8-bit banding in the sky gradients.
   gl_FragColor.rgb += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;

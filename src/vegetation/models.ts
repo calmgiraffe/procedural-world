@@ -407,22 +407,22 @@ const BARK_DARK: V3 = [0.06, 0.045, 0.032];
 const NEEDLES: V3 = [0.03, 0.068, 0.03];
 const NEEDLES_TIP: V3 = [0.055, 0.112, 0.042];
 const NEEDLES_UNDER: V3 = [0.022, 0.046, 0.022];
-const LEAVES_DARK: V3 = [0.035, 0.075, 0.02];
-const LEAVES: V3 = [0.075, 0.15, 0.04];
+const LEAVES_DARK: V3 = [0.04, 0.068, 0.028];
+const LEAVES: V3 = [0.08, 0.13, 0.05];
 const PALM_TRUNK: V3 = [0.14, 0.105, 0.07];
 const PALM_TRUNK_DARK: V3 = [0.085, 0.06, 0.04];
 const FROND: V3 = [0.06, 0.12, 0.03];
 const FROND_TIP: V3 = [0.09, 0.14, 0.04];
 const CACTUS: V3 = [0.07, 0.12, 0.05];
 const CACTUS_TOP: V3 = [0.1, 0.15, 0.065];
-const BUSH_DARK: V3 = [0.035, 0.07, 0.022];
-const BUSH: V3 = [0.07, 0.13, 0.038];
+const BUSH_DARK: V3 = [0.04, 0.065, 0.028];
+const BUSH: V3 = [0.075, 0.115, 0.045];
 const ROCK_DARK: V3 = [0.13, 0.125, 0.115];
 const ROCK: V3 = [0.24, 0.23, 0.215];
 const JUNGLE_BARK: V3 = [0.13, 0.115, 0.085];
 const JUNGLE_BARK_DARK: V3 = [0.07, 0.06, 0.045];
-const JUNGLE_LEAVES_DARK: V3 = [0.02, 0.06, 0.018];
-const JUNGLE_LEAVES: V3 = [0.05, 0.13, 0.035];
+const JUNGLE_LEAVES_DARK: V3 = [0.025, 0.055, 0.024];
+const JUNGLE_LEAVES: V3 = [0.055, 0.115, 0.042];
 const DEAD_WOOD: V3 = [0.12, 0.105, 0.09];
 const DEAD_WOOD_DARK: V3 = [0.075, 0.065, 0.055];
 const REED: V3 = [0.035, 0.075, 0.022];
@@ -612,13 +612,15 @@ function planBroadleaf(rng: Rng): BroadleafPlan {
   const cy = split + 3.8 + 0.8 * rng.next();
   // The leader runs on up into the middle of the crown, so its end stays hidden.
   const trunk: V3[] = [[0, -0.6, 0], at(0.5), bend, at(split), at(cy)];
-  const trunkRadii = [0.5, 0.37, 0.31, 0.27, 0.07];
+  // Stylised: a stout trunk that holds up the crown's mass.
+  const trunkRadii = [0.66, 0.5, 0.42, 0.36, 0.1];
 
   const rx = 3.3 + 0.7 * rng.next();
   const crown: CrownShade = {
     centre: at(cy),
-    radii: [rx, 2.4 + 0.6 * rng.next(), rx * (0.85 + 0.3 * rng.next())],
-    normalBlend: 0.55,
+    radii: [rx, 2.9 + 0.6 * rng.next(), rx * (0.85 + 0.3 * rng.next())],
+    // Lobes light mostly as one round volume: a few big painted puffs.
+    normalBlend: 0.72,
   };
   const c = crown.centre;
   const R = crown.radii;
@@ -635,8 +637,8 @@ function planBroadleaf(rng: Rng): BroadleafPlan {
     const end: V3 = [c[0] + d[0] * R[0] * reach, cy + (rng.next() - 0.55) * R[1] * 0.7, c[2] + d[2] * R[2] * reach];
     const mid: V3 = [base[0] + (end[0] - base[0]) * 0.45, base[1] + (end[1] - base[1]) * 0.65, base[2] + (end[2] - base[2]) * 0.45];
     limbs.push([base, mid, end]);
-    const big = 1.5 + 0.5 * rng.next();
-    lobes.push({ centre: [end[0], end[1] + 0.3, end[2]], radii: [big, big * 0.78, big], detail: 1, tone: tone() });
+    const big = 1.9 + 0.5 * rng.next();
+    lobes.push({ centre: [end[0], end[1] + 0.3, end[2]], radii: [big, big * 0.88, big], detail: 1, tone: tone() });
     // A smaller lobe beside it, along the crown's edge.
     const side = rng.next() < 0.5 ? -1 : 1;
     const off = (1.0 + 0.5 * rng.next()) * side;
@@ -648,8 +650,8 @@ function planBroadleaf(rng: Rng): BroadleafPlan {
       tone: tone(),
     });
   }
-  const topR = R[0] * 0.6;
-  lobes.push({ centre: [c[0] + (rng.next() - 0.5) * 0.6, cy + R[1] * 0.5, c[2] + (rng.next() - 0.5) * 0.6], radii: [topR, topR * 0.75, topR], detail: 1, tone: tone() });
+  const topR = R[0] * 0.66;
+  lobes.push({ centre: [c[0] + (rng.next() - 0.5) * 0.6, cy + R[1] * 0.5, c[2] + (rng.next() - 0.5) * 0.6], radii: [topR, topR * 0.88, topR], detail: 1, tone: tone() });
   const fillers = 2 + (rng.next() < 0.5 ? 1 : 0);
   for (let k = 0; k < fillers; k++) {
     const a = rng.next() * Math.PI * 2;
@@ -677,10 +679,10 @@ function broadleafDetail(plan: BroadleafPlan, rng: Rng): ModelData {
   const b = new ModelBuilder();
   tube(b, { path: plan.trunk, radii: plan.trunkRadii, sides: 6, colors: [BARK_DARK, BARK, BARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
   for (const limb of plan.limbs) {
-    tube(b, { path: limb, radii: [0.17, 0.11, 0.05], sides: 4, colors: [BARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
+    tube(b, { path: limb, radii: [0.24, 0.15, 0.07], sides: 4, colors: [BARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
   }
   for (const l of plan.lobes) {
-    blob(b, { centre: l.centre, radii: l.radii, detail: l.detail, noise: 0.14, bottom: LEAVES_DARK, top: LEAVES, plantHeight: BROADLEAF_H, foliage: 1, rng, crown: plan.crown, tone: l.tone });
+    blob(b, { centre: l.centre, radii: l.radii, detail: l.detail, noise: 0.06, bottom: LEAVES_DARK, top: LEAVES, plantHeight: BROADLEAF_H, foliage: 1, rng, crown: plan.crown, tone: l.tone });
   }
   return b.build();
 }
@@ -693,8 +695,8 @@ function broadleafSimple(plan: BroadleafPlan): ModelData {
   const y0 = plan.min[1];
   const y1 = plan.max[1];
   const h = y1 - y0;
-  crown(b, y0 + h * 0.3, r * 1.02, y0 + h * 0.62, r * 0.92, y0 + h * 0.05, y1, 3, scale3(LEAVES_DARK, 0.85), scale3(LEAVES, 0.92), BROADLEAF_H, cx, cz);
-  trunkCard(b, -0.4, y0 + h * 0.25, 0.36, 0.2, BARK, BROADLEAF_H);
+  crown(b, y0 + h * 0.28, r * 1.0, y0 + h * 0.66, r * 0.95, y0 + h * 0.08, y1, 3, scale3(LEAVES_DARK, 0.85), scale3(LEAVES, 0.92), BROADLEAF_H, cx, cz);
+  trunkCard(b, -0.4, y0 + h * 0.25, 0.5, 0.3, BARK, BROADLEAF_H);
   return b.build(SIMPLE_VERTS);
 }
 

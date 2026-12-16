@@ -19,7 +19,7 @@ export interface WorldParams {
   island: number;
   /** Optional device-pixel-ratio override. */
   dpr: number | null;
-  /** Rendering features (URL: shadows=0, reflections=0, hdr=0, msaa=N, vegetation=0), for comparisons. */
+  /** Rendering features (URL: shadows=0, reflections=1, hdr=0, msaa=N, vegetation=0), for comparisons. */
   quality: QualityParams;
 }
 
@@ -85,7 +85,8 @@ export function readParams(search: string): { params: WorldParams; seedWasProvid
       dpr: parseNumber(q.get('dpr')),
       quality: {
         shadows: q.get('shadows') !== '0',
-        reflections: q.get('reflections') !== '0',
+        // The painted water needs no mirror: the planar reflection is opt-in.
+        reflections: q.get('reflections') === '1',
         vegetation: q.get('vegetation') !== '0',
         hdr: q.get('hdr') !== '0',
         msaa: Math.max(0, Math.min(8, Math.round(parseNumber(q.get('msaa')) ?? 2))),

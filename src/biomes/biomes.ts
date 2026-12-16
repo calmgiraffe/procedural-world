@@ -204,23 +204,23 @@ const COLD_ROCK: Rgb = [0.2, 0.205, 0.215];
 
 export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
   grassland: {
-    grass: [0.12, 0.21, 0.04], grassAmount: 1,
+    grass: [0.13, 0.18, 0.065], grassAmount: 1,
     dirt: [0.2, 0.14, 0.085], dirtAmount: 0.06,
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: GREY_ROCK, rockSlope: 0.34,
-    canopy: [0.05, 0.105, 0.03], canopyDensity: 0.04,
+    canopy: [0.055, 0.09, 0.035], canopyDensity: 0.04,
     bladeDensity: 1, bladeHeight: 0.6,
   },
   deciduous: {
-    grass: [0.085, 0.16, 0.03], grassAmount: 0.75,
+    grass: [0.095, 0.14, 0.05], grassAmount: 0.75,
     dirt: [0.19, 0.12, 0.06], dirtAmount: 0.45,
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: GREY_ROCK, rockSlope: 0.34,
-    canopy: [0.05, 0.1, 0.028], canopyDensity: 0.85,
+    canopy: [0.055, 0.09, 0.035], canopyDensity: 0.85,
     bladeDensity: 0.55, bladeHeight: 0.4,
   },
   taiga: {
-    grass: [0.06, 0.1, 0.04], grassAmount: 0.65,
+    grass: [0.07, 0.095, 0.05], grassAmount: 0.65,
     dirt: [0.13, 0.1, 0.07], dirtAmount: 0.45,
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: COLD_ROCK, rockSlope: 0.32,
@@ -253,7 +253,7 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     bladeDensity: 0.08, bladeHeight: 0.28,
   },
   marsh: {
-    grass: [0.1, 0.15, 0.05], grassAmount: 0.8,
+    grass: [0.1, 0.13, 0.055], grassAmount: 0.8,
     // Mud; the shader also darkens wet ground near the water and gives it a sheen.
     dirt: [0.1, 0.085, 0.06], dirtAmount: 0.6,
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
@@ -262,11 +262,11 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     bladeDensity: 0.9, bladeHeight: 0.85,
   },
   rainforest: {
-    grass: [0.06, 0.17, 0.035], grassAmount: 0.8,
+    grass: [0.07, 0.15, 0.05], grassAmount: 0.8,
     dirt: [0.13, 0.08, 0.045], dirtAmount: 0.4,
     sand: [0.45, 0.37, 0.24], sandAmount: 0,
     rock: [0.2, 0.2, 0.17], rockSlope: 0.36,
-    canopy: [0.035, 0.1, 0.025], canopyDensity: 0.95,
+    canopy: [0.04, 0.085, 0.03], canopyDensity: 0.95,
     bladeDensity: 0.6, bladeHeight: 0.55,
   },
   alpine: {
@@ -278,20 +278,20 @@ export const BIOME_MATERIALS: Record<BiomeName, BiomeMaterial> = {
     bladeDensity: 0.4, bladeHeight: 0.18,
   },
   coast: {
-    grass: [0.14, 0.19, 0.06], grassAmount: 0.12,
+    grass: [0.15, 0.18, 0.075], grassAmount: 0.12,
     dirt: [0.2, 0.14, 0.085], dirtAmount: 0,
     // Wet near the waterline (shader).
     sand: [0.45, 0.37, 0.24], sandAmount: 1,
     rock: [0.25, 0.235, 0.22], rockSlope: 0.34,
-    canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+    canopy: [0.055, 0.09, 0.035], canopyDensity: 0,
     bladeDensity: 0.12, bladeHeight: 0.35,
   },
   ocean: {
-    grass: [0.14, 0.19, 0.06], grassAmount: 0,
+    grass: [0.15, 0.18, 0.075], grassAmount: 0,
     dirt: [0.16, 0.14, 0.1], dirtAmount: 0.25,
     sand: [0.3, 0.27, 0.2], sandAmount: 1,
     rock: [0.22, 0.21, 0.2], rockSlope: 0.34,
-    canopy: [0.05, 0.105, 0.03], canopyDensity: 0,
+    canopy: [0.055, 0.09, 0.035], canopyDensity: 0,
     bladeDensity: 0, bladeHeight: 0.3,
   },
 };

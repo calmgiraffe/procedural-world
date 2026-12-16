@@ -5,7 +5,7 @@
  *
  *   npm run perf [-- --seconds=20 --speed=300 --size=2560x1440 --headed --preview --seed=N --unthrottled]
  *
- * --query=shadows=0&reflections=0 passes extra URL parameters (feature toggles).
+ * --query=shadows=0&reflections=1 passes extra URL parameters (feature toggles).
  * --unthrottled disables vsync and the frame-rate limit, so frame times show
  * the actual cost (headroom) instead of the 16.7 ms display interval.
  *
@@ -107,7 +107,7 @@ async function main(): Promise<void> {
     const hover = await withWorld(page, (api) => api.frameSamples(true), null);
     print('hover', summarize(hover));
 
-    // Phase 2: hover above the coast with the sea in view (water reflection pass).
+    // Phase 2: hover above the coast with the sea in view.
     await withWorld(page, (api, p) => api.setCamera({ x: p.x, z: p.z, aboveGround: 220, yaw: 35, pitch: -14 }), start);
 
     await waitFrames(page, 3);

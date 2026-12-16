@@ -19,11 +19,10 @@ void main() {
   #if defined( USE_SHADOWMAP ) && NUM_SUN_LIGHT_SHADOWS > 0
     shadow = getSunShadow(sunShadowMap[0], sunLightShadows[0], 0);
   #endif
-  float ndl = max(dot(N, uLightDir), 0.0);
   vec3 V = (cameraPosition - vWorldPos) / max(dist, 1e-3);
   float through = 0.35 * pow(max(dot(-V, uLightDir), 0.0), 3.0) * vLevel;
   // Blades shade each other toward the root.
   float ao = mix(0.6, 1.0, vLevel);
-  vec3 color = vColor * (uLightColor * (ndl * mix(0.75, 1.0, vLevel) + through) * shadow + hemiAmbient(N) * ao);
+  vec3 color = vColor * (uLightColor * (styleSun(dot(N, uLightDir), shadow) * mix(0.75, 1.0, vLevel) + through * shadow) + hemiAmbient(N) * ao * 0.62);
   writeColor(applyFog(color, vWorldPos, dist));
 }
