@@ -16,7 +16,8 @@
  */
 import { CHUNK_SIZE } from '../config.ts';
 import { deriveSeed, hash3 } from '../core/rng.ts';
-import { smoothstep } from '../noise/fbm.ts';
+import { fbm, smoothstep } from '../noise/fbm.ts';
+import { Simplex2 } from '../noise/simplex.ts';
 import {
   BIOME_ALPINE,
   BIOME_COAST,
@@ -90,6 +91,28 @@ const treeScratch = new Float32Array(MAX_TREES * VEG_STRIDE);
 const otherScratch = new Float32Array(MAX_OTHERS * VEG_STRIDE);
 const weights = new Float64Array(BIOME_COUNT);
 const regionWeights = new Float64Array(REGION_BIOME_COUNT);
+
+/** Stand-age noise of the current seed (one generator per worker, rebuilt when the seed changes). */
+let standSeed: number | null = null;
+let standNoise: Simplex2 | null = null;
+
+/** Feature size of young and old stands of trees (m). */
+const STAND_SCALE = 170;
+
+/**
+ * Age of the tree stand at world (x, z), 0 (young) to 1 (old): a pure
+ * function of seed and position. It only sets tree sizes, never density.
+ */
+export function standAge(seed: number, x: number, z: number): number {
+  if (standNoise === null || standSeed !== seed) {
+    standNoise = new Simplex2(deriveSeed(seed, 0x57a9d));
+    standSeed = seed;
+  }
+  return smoothstep(-0.5, 0.5, fbm(standNoise, x / STAND_SCALE, z / STAND_SCALE, 2));
+}
+
+/** Tree scale range (conifer and broadleaf, before the tree line): young stand, smallest roll .. old stand, largest roll. */
+export const TREE_SCALE = { young: 0.62, age: 0.5, spread: 0.45 } as const;
 
 /** mulberry32 state for the candidate being decided. */
 let rngState = 0;
@@ -200,13 +223,14 @@ export function placeVegetation(
       const species = r < pConifer ? SP_CONIFER : SP_BROADLEAF;
       // Stunted towards the tree line.
       const treeLine = 0.5 + 0.5 * smoothstep(1, 7, s.t);
-      const scale = (0.78 + 0.5 * rand()) * treeLine;
+      const age = standAge(seed, ox + x, oz + z);
+      const scale = (TREE_SCALE.young + TREE_SCALE.age * age + TREE_SCALE.spread * rand()) * treeLine;
       trees = write(treeScratch, trees, x, s.h - 0.3 * scale, z, scale, species, rand(), rand());
       return;
     }
     r -= pConifer + pBroadleaf;
     if (r < pJungle) {
-      const scale = 0.8 + 0.5 * rand();
+      const scale = 0.76 + 0.27 * standAge(seed, ox + x, oz + z) + 0.27 * rand();
       trees = write(treeScratch, trees, x, s.h - 0.4 * scale, z, scale, SP_JUNGLE, rand(), rand());
       return;
     }

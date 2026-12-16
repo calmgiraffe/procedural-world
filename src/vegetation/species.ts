@@ -29,6 +29,27 @@ export function hasDistantModel(species: number): boolean {
   return species === SP_CONIFER || species === SP_BROADLEAF || species === SP_JUNGLE;
 }
 
+/**
+ * Model variants per tree species (those with a distant model); other
+ * species have one. A power of two: see treeVariant.
+ */
+export const TREE_VARIANTS = 4;
+
+/** Number of model variants of a species. */
+export function variantCount(species: number): number {
+  return hasDistantModel(species) ? TREE_VARIANTS : 1;
+}
+
+/**
+ * A tree's model variant, from its instance tint t in [0, 1]: floor(t × 4),
+ * and the colour tint is the fractional part. Multiplying by a power of two
+ * is exact in float32 and float64, so the renderer (CPU, detail draws) and
+ * the vertex shader (simplified and distant models) always pick the same one.
+ */
+export function treeVariant(t: number): number {
+  return Math.min(Math.floor(t * TREE_VARIANTS), TREE_VARIANTS - 1);
+}
+
 // ---------------------------------------------------------------------------
 // Odds per biome
 // ---------------------------------------------------------------------------
@@ -164,7 +185,8 @@ export const MAX_VEGETATION_HEIGHT = 30;
 /**
  * Instance layout: VEG_STRIDE floats each.
  *  0..2 position (chunk-local x, absolute y, chunk-local z), 3 scale,
- *  4 yaw (radians), 5 species, 6 tint (0..1, species-specific meaning),
+ *  4 yaw (radians), 5 species, 6 tint (0..1, species-specific meaning;
+ *  for trees it also selects the model variant, see treeVariant),
  *  7 shape (0..1, species-specific variation).
  */
 export const VEG_STRIDE = 8;

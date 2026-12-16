@@ -26,6 +26,7 @@ When something fails:
 - [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
+- [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
 
 ## Verification per stage (to be agreed before each stage)
 Everything below is **my draft**; we finalise each block together before its stage starts. `npm run verify` always runs as well.
@@ -138,6 +139,15 @@ Everything below is **my draft**; we finalise each block together before its sta
 - **F. Sound**
   - Tests: an offline audio check (OfflineAudioContext) that each biome's ambience gain follows the biome weights, that M mutes, and that footstep surfaces are classified correctly.
   - Plus a manual listening pass by you.
+- **T. Tree look** (agreed 2026-12-15; stays low-poly, no leaf cards)
+  - **T1: variants, crowns, lighting, sizes**
+    - 4 seeded model variants each for conifer, broadleaf and jungle trees, chosen per instance. The variant is `floor(tint × 4)`, so the instance layout is unchanged; the CPU and the shader decode it identically.
+    - Broadleaf: 3–4 limbs ending inside 9–13 overlapping lobes, with normals and baked shading taken from the whole crown. Conifer: 6–8 ragged, drooping tiers with sloped, lit undersides.
+    - Foliage lighting: light through leaves turned away from the sun, and an ambient normal that leans up, so undersides are never black.
+    - Placement: tree sizes follow a low-frequency stand-age noise (young and old stands) plus a wider random spread. Tree density, positions and species are unchanged, so the far canopy still matches.
+    - Unit tests (`tests/vegetation.test.ts`): models are deterministic and fit their budgets (simplified 48, distant 18 vertices, full detail ≤ 2,400 vertices); a tree's variants differ from each other; variant decoding covers 0, the bucket edges and a tint of 1; the tallest tree at the largest scale fits `MAX_VEGETATION_HEIGHT`; tree scales stay in their new range.
+    - Perf: `npm run verify` (vsync gate unchanged), plus unthrottled `ground` and `jungle` p50 ≤ the A4 values + 10%: ground ≤ 12.3 ms (A4 11.2), jungle ≤ 13.5 ms (A4 12.3).
+    - Screenshots at 1024x576, before and after: `walk-forest`, `forest-aerial`, `walk-taiga`, `walk-rainforest`.
 
 ### Later: the battle-royale game (not yet staged)
 Discussed on 2026-12-15. Each becomes a stage with agreed checks before it starts:
@@ -461,6 +471,17 @@ _(Each step adds what was decided or changed, with the date.)_
   - **Screenshots** at 1024x576: `town-aerial` and `town-street` (presets found with the new `findTown` debug helper; `--query=island=2000`).
   - **Tests:** 4 new, 61 in all (+17 s).
   - Verify passed (run by you, 2026-12-15).
+- **2026-12-15, T1: tree variants, crowns, foliage lighting, stand ages** (built in a separate worktree, branch `trees-lowpoly`, while another session worked on D3).
+  - **Variants:** 4 per tree species, each built from one seeded plan, so its full, simplified and distant models share a silhouette. The variant is `floor(tint × 4)` of the instance tint, and the colour tint is the fractional part. This keeps the 8-float instance layout and the species field unchanged; the decode is exact in float32, so the CPU (detail draws) and the shader (texture rows) agree. Detail draws went from 9 to 18 (one per species and variant); the model texture went from 54 to 216 rows.
+  - **Broadleaf:** a leaning trunk that runs up into the crown, 3–4 limbs ending inside 9–13 overlapping lobes (big ones from 80-face icospheres). Lobe normals bend 55% toward the whole crown's ellipsoid, and colours darken toward its inside (baked occlusion). 516–632 triangles (was about 120).
+  - **Conifer:** 6–8 tiers with ragged, drooping edges (alternate branch tips long and low) and an underside that slopes up to the trunk, lit at 70% of the needle colour instead of near-black. 281–361 triangles (was 84).
+  - **Jungle:** variants change crown height (±1.2 m), width (0.85–1.15) and lobe placement, with the same crown shading. 166 triangles.
+  - **Bark** is lighter (it read as black). **Foliage lighting:** light through leaves facing away from the sun (some survives the crown's own shadow), and foliage ambient moves 35% of the way to the sky's, so undersides are never black.
+  - **Sizes:** conifer and broadleaf scale = 0.62 + 0.5 × stand age + 0.45 × random (was 0.78 + 0.5 × random), so 0.62–1.57; jungle 0.76–1.3. Stand age is a 170 m two-octave noise (`standAge`). Density, positions and species are unchanged, so the far canopy still matches; groves of different density were dropped from the plan because the terrain shader's far canopy would then disagree with the trees.
+  - **Tests:** 4 new tests in `tests/vegetation.test.ts`, and the budget test now covers every variant. 65 tests pass.
+  - **Screenshots** (1024x576, before and after): `walk-forest`, `forest-aerial`, `walk-taiga`, `walk-rainforest`.
+  - **Triangles drawn** (HUD, before → after): walk-forest 2.80 → 3.26 M, walk-taiga 2.79 → 3.24 M, forest-aerial 3.35 → 4.39 M, walk-rainforest 3.17 → 3.22 M. From the air, the detail buffers still hold every tree within 132 m horizontally, so the bigger models cost vertex work there even though the shader drops them.
+  - **Perf: failed.** You ran `npm run verify` and reported that performance failed, then accepted it and asked to commit ("performance failed but its fine"). The numbers weren't recorded. Known cost: full-detail trees have 3–6× the triangles they had. If it needs fixing later, the first lever is a shorter full-detail range for trees (now 120 m), then a 3D distance check when filling the detail buffers (helps from the air).
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

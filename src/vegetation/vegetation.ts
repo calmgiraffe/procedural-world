@@ -6,8 +6,9 @@
  *   model from a small float texture by gl_VertexID, so mixing species costs
  *   no extra draw calls. The two draws share the chunk's instance buffer
  *   (trees first, so the distant draw just uses a shorter instance count).
- * - Full-detail models: one camera-centred draw per species, whose instance
- *   buffer is refilled on the CPU from nearby chunks as the camera moves.
+ * - Full-detail models: one camera-centred draw per species and model
+ *   variant, whose instance buffer is refilled on the CPU from nearby chunks
+ *   as the camera moves.
  *
  * Which level draws an instance is decided per instance on the GPU from its
  * distance to the camera, so every instance is drawn exactly once.
@@ -53,8 +54,11 @@ import {
   SP_ROCK,
   SPECIES_COUNT,
   SPECIES_RANGES,
+  TREE_VARIANTS,
   VEG_STRIDE,
   hasDistantModel,
+  treeVariant,
+  variantCount,
 } from './species.ts';
 import vertGlsl from './shaders/vegetation.vert.glsl?raw';
 import fragGlsl from './shaders/vegetation.frag.glsl?raw';
@@ -69,6 +73,22 @@ const INITIAL_DETAIL_CAPACITY = 2048;
 const DISTANT_START = Math.min(...SPECIES_RANGES.filter((_, s) => hasDistantModel(s)).map((r) => r.simple));
 /** ...out to here. */
 const DISTANT_END = Math.max(...SPECIES_RANGES.map((r) => r.distant));
+
+/** First detail draw of each species; its variants follow (see detailIndex). */
+const DETAIL_BASE: number[] = [];
+for (let s = 0, n = 0; s < SPECIES_COUNT; n += variantCount(s), s++) DETAIL_BASE.push(n);
+const DETAIL_DRAWS = DETAIL_BASE[SPECIES_COUNT - 1] + variantCount(SPECIES_COUNT - 1);
+
+/** Detail draw of an instance from its species and tint. */
+function detailIndex(species: number, tint: number): number {
+  return DETAIL_BASE[species] + (variantCount(species) > 1 ? treeVariant(tint) : 0);
+}
+
+/** First texture row of a model: 3 rows per (species, variant); distant models after all simplified ones. */
+const DISTANT_ROW = SPECIES_COUNT * TREE_VARIANTS * 3;
+function modelRow(species: number, variant: number): number {
+  return (species * TREE_VARIANTS + variant) * 3;
+}
 
 /** Per-species instance tint, mixed from A (tint 0) to B (tint 1). */
 const TINT_A: [number, number, number][] = [
@@ -125,10 +145,10 @@ interface DetailDraw {
   count: number;
 }
 
-/** Packs the simplified and distant models of every species into one float texture. */
-function modelTexture(simple: ModelData[], distant: (ModelData | null)[]): DataTexture {
+/** Packs the simplified and distant models of every species and variant into one float texture. */
+function modelTexture(simple: ModelData[][], distant: (ModelData | null)[][]): DataTexture {
   const width = Math.max(SIMPLE_VERTS, DISTANT_VERTS);
-  const rows = SPECIES_COUNT * 3 * 2;
+  const rows = DISTANT_ROW * 2;
   const data = new Float32Array(width * rows * 4);
   const put = (m: ModelData, firstRow: number): void => {
     for (let v = 0; v < m.count; v++) {
@@ -149,9 +169,11 @@ function modelTexture(simple: ModelData[], distant: (ModelData | null)[]): DataT
     }
   };
   for (let s = 0; s < SPECIES_COUNT; s++) {
-    put(simple[s], s * 3);
-    const d = distant[s];
-    if (d) put(d, SPECIES_COUNT * 3 + s * 3);
+    for (let v = 0; v < variantCount(s); v++) {
+      put(simple[s][v], modelRow(s, v));
+      const d = distant[s][v];
+      if (d) put(d, DISTANT_ROW + modelRow(s, v));
+    }
   }
   const t = new DataTexture(data, width, rows, RGBAFormat, FloatType);
   t.minFilter = NearestFilter;
@@ -177,6 +199,8 @@ export class Vegetation {
   private readonly detailDepth: ShaderMaterial;
   private readonly models = buildModels();
   private readonly zeroPositions = new Float32Array(Math.max(SIMPLE_VERTS, DISTANT_VERTS) * 3);
+  /** Per detail draw (see detailIndex): its model and its draw. */
+  private readonly detailModels: ModelData[] = [];
   private readonly detail: DetailDraw[] = [];
   /** World x/z the detail buffers were filled around (NaN: refill now). */
   private fillX = Number.NaN;
@@ -199,11 +223,14 @@ export class Vegetation {
     };
     this.simpleMaterial = this.material(1, false, 0);
     this.simpleDepth = this.material(1, true, 0);
-    this.distantMaterial = this.material(2, false, SPECIES_COUNT * 3);
-    this.distantDepth = this.material(2, true, SPECIES_COUNT * 3);
+    this.distantMaterial = this.material(2, false, DISTANT_ROW);
+    this.distantDepth = this.material(2, true, DISTANT_ROW);
     this.detailMaterial = this.material(0, false, 0);
     this.detailDepth = this.material(0, true, 0);
-    for (let s = 0; s < SPECIES_COUNT; s++) this.detail.push(this.createDetailDraw(s, INITIAL_DETAIL_CAPACITY));
+    for (let s = 0; s < SPECIES_COUNT; s++) {
+      for (let v = 0; v < variantCount(s); v++) this.detailModels.push(this.models.detail[s][v]);
+    }
+    for (let i = 0; i < DETAIL_DRAWS; i++) this.detail.push(this.createDetailDraw(i, INITIAL_DETAIL_CAPACITY));
   }
 
   private material(lod: number, depthOnly: boolean, modelRow: number): ShaderMaterial {
@@ -212,6 +239,10 @@ export class Vegetation {
       SPECIES_COUNT,
       SP_ROCK,
       SP_DEAD,
+      SP_CONIFER,
+      SP_BROADLEAF,
+      SP_JUNGLE,
+      TREE_VARIANTS,
       FADE_FRACTION: FADE_FRACTION.toFixed(3),
     };
     if (depthOnly) defines.DEPTH_ONLY = 1;
@@ -233,8 +264,8 @@ export class Vegetation {
     });
   }
 
-  private createDetailDraw(species: number, capacity: number): DetailDraw {
-    const m = this.models.detail[species];
+  private createDetailDraw(index: number, capacity: number): DetailDraw {
+    const m = this.detailModels[index];
     const g = new InstancedBufferGeometry();
     g.setAttribute('position', new BufferAttribute(m.positions, 3));
     g.setAttribute('normal', new BufferAttribute(m.normals, 3));
@@ -253,7 +284,7 @@ export class Vegetation {
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.matrixAutoUpdate = false;
-    mesh.name = `vegetation detail ${species}`;
+    mesh.name = `vegetation detail ${index}`;
     this.root.add(mesh);
     return { mesh, buffer, capacity, count: 0 };
   }
@@ -348,7 +379,7 @@ export class Vegetation {
     if (this.detailDirty || !(moved < REFILL_DISTANCE)) this.fillDetail(x, z);
   }
 
-  /** Copies the instances within each species' detail range (+ margin) into the detail draws. */
+  /** Copies the instances within each species' detail range (+ margin) into the detail draws of their variants. */
   private fillDetail(x: number, z: number): void {
     this.fillX = x;
     this.fillZ = z;
@@ -369,15 +400,16 @@ export class Vegetation {
         const px = ox + src[o];
         const pz = oz + src[o + 2];
         if (px * px + pz * pz >= rr * rr) continue;
-        let d = this.detail[s];
-        if (counts[s] >= d.capacity) d = this.growDetail(s, d.capacity * 2, counts[s]);
+        const di = detailIndex(s, src[o + 6]);
+        let d = this.detail[di];
+        if (counts[di] >= d.capacity) d = this.growDetail(di, d.capacity * 2, counts[di]);
         const dst = d.buffer.array as Float32Array;
-        const w = counts[s] * VEG_STRIDE;
+        const w = counts[di] * VEG_STRIDE;
         dst[w] = px;
         dst[w + 1] = src[o + 1];
         dst[w + 2] = pz;
         for (let i = 3; i < VEG_STRIDE; i++) dst[w + i] = src[o + i];
-        counts[s]++;
+        counts[di]++;
       }
     }
     let total = 0;
@@ -399,14 +431,14 @@ export class Vegetation {
     this.detailInstances = total;
   }
 
-  /** Replaces a species' detail draw with a larger one, keeping the first `keep` instances. */
-  private growDetail(species: number, capacity: number, keep: number): DetailDraw {
-    const old = this.detail[species];
-    const next = this.createDetailDraw(species, capacity);
+  /** Replaces a detail draw with a larger one, keeping the first `keep` instances. */
+  private growDetail(index: number, capacity: number, keep: number): DetailDraw {
+    const old = this.detail[index];
+    const next = this.createDetailDraw(index, capacity);
     (next.buffer.array as Float32Array).set((old.buffer.array as Float32Array).subarray(0, keep * VEG_STRIDE));
     old.mesh.removeFromParent();
     old.mesh.geometry.dispose();
-    this.detail[species] = next;
+    this.detail[index] = next;
     return next;
   }
 

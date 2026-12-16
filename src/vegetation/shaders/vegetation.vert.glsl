@@ -12,6 +12,8 @@
 #endif
 
 // Per instance (see species.ts): mesh-local position + scale; yaw, species, tint, shape.
+// For trees the tint also picks the model variant: floor(tint * TREE_VARIANTS),
+// exact in float32, so it matches the CPU's choice for the detail draws.
 attribute vec4 iPosScale;
 attribute vec4 iParams;
 
@@ -61,6 +63,13 @@ bool vegSelect(vec4 r, float d, out float fade) {
 
 void main() {
   int species = int(iParams.y + 0.5);
+  float tintT = iParams.z;
+  int variant = 0;
+  if (species == SP_CONIFER || species == SP_BROADLEAF || species == SP_JUNGLE) {
+    float t = iParams.z * float(TREE_VARIANTS);
+    variant = min(int(t), TREE_VARIANTS - 1);
+    tintT = t - float(variant);
+  }
   vec3 origin = (modelMatrix * vec4(iPosScale.xyz, 1.0)).xyz;
   float fade;
   if (!vegSelect(uRanges[species], distance(origin, uViewPos), fade)) {
@@ -79,7 +88,7 @@ void main() {
   col = aColor;
   w = aWind;
 #else
-  int row = uModelRow + species * 3;
+  int row = uModelRow + (species * TREE_VARIANTS + variant) * 3;
   vec4 t0 = texelFetch(uModels, ivec2(gl_VertexID, row), 0);
   vec4 t1 = texelFetch(uModels, ivec2(gl_VertexID, row + 1), 0);
   vec4 t2 = texelFetch(uModels, ivec2(gl_VertexID, row + 2), 0);
@@ -115,7 +124,7 @@ void main() {
 
 #ifndef DEPTH_ONLY
   vec3 worldNormal = normalize(n);
-  vec3 tint = mix(uTintA[species], uTintB[species], iParams.z);
+  vec3 tint = mix(uTintA[species], uTintB[species], tintT);
   // Leaves, rocks and dead wood take the full instance tint; bark only a hint of it.
   float tintAmount = (col.a > 0.5 || species == SP_ROCK || species == SP_DEAD) ? 1.0 : 0.25;
   vColor = col.rgb * mix(vec3(1.0), tint, tintAmount);

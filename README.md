@@ -219,12 +219,15 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 
 **Models** (`models.ts`):
 - Each species is a procedural low-poly model with vertex colours, in three levels of detail: full, simplified, and distant (trees only).
-- Leaves get wrapped lighting, a little light shining through, and wind sway.
+- Trees come in 4 seeded variants per species, picked per instance from its tint. Each variant's three levels come from one plan, so they share a silhouette.
+- Broadleaf crowns are clusters of lobes around the limbs' ends. Their lighting and baked shading come from the whole crown, so it reads as one soft volume. Conifers have ragged, drooping tiers.
+- Tree sizes follow a slow stand-age noise (young and old stands) plus a random spread. Density doesn't change with age, so the far canopy still matches.
+- Leaves get wrapped lighting, light shining through (also on the side away from the sun), skylight under the crown, and wind sway.
 
 **Drawing** (`vegetation.ts`):
 - Each instance is drawn by exactly one level, chosen per instance on the GPU from its distance to the camera.
 - The simplified and distant models are pulled from a small float texture by `gl_VertexID`, so all of a chunk's plants are one draw call whatever the species.
-- Full-detail models are drawn per species from a camera-centred instance buffer, refilled as you move.
+- Full-detail models are drawn per species and variant from camera-centred instance buffers, refilled as you move.
 - Trees fade out at 1.5 km. Beyond that the terrain's canopy tint carries the woodland.
 
 **Grass** (`grass.ts`):

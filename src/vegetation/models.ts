@@ -3,7 +3,9 @@
  *
  * Every species gets a full-detail model and a simplified one of at most
  * SIMPLE_VERTS vertices; trees also get a distant model of at most
- * DISTANT_VERTS vertices. The two cheap levels are drawn by vertex pulling
+ * DISTANT_VERTS vertices, and TREE_VARIANTS seeded variants of all three
+ * (see species.ts). A variant's three levels are built from one plan, so
+ * their silhouettes match. The two cheap levels are drawn by vertex pulling
  * (see vegetation.ts), so they are plain triangle lists padded to a fixed
  * size with degenerate triangles.
  *
@@ -13,7 +15,8 @@
  * top of the crown).
  */
 import { Rng } from '../core/rng.ts';
-import { SP_BROADLEAF, SP_BUSH, SP_CACTUS, SP_CONIFER, SP_DEAD, SP_JUNGLE, SP_PALM, SP_REEDS, SP_ROCK, SPECIES_COUNT } from './species.ts';
+import { smoothstep } from '../noise/fbm.ts';
+import { SP_BROADLEAF, SP_BUSH, SP_CACTUS, SP_CONIFER, SP_DEAD, SP_JUNGLE, SP_PALM, SP_REEDS, SP_ROCK, SPECIES_COUNT, variantCount } from './species.ts';
 
 export const SIMPLE_VERTS = 48;
 export const DISTANT_VERTS = 18;
@@ -32,12 +35,16 @@ export interface ModelData {
   count: number;
 }
 
+/** Models per species and variant: `detail[species][variant]`; see variantCount. */
 export interface SpeciesModels {
-  detail: ModelData[];
-  simple: ModelData[];
+  detail: ModelData[][];
+  simple: ModelData[][];
   /** Null for species without a distant model. */
-  distant: (ModelData | null)[];
+  distant: (ModelData | null)[][];
 }
+
+/** Most vertices of any full-detail model (tests). */
+export const MAX_DETAIL_VERTS = 2400;
 
 function sub(a: V3, b: V3): V3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -309,6 +316,36 @@ interface BlobOpts {
   foliage: number;
   flat?: boolean;
   rng: Rng;
+  /** Shade and bend normals by the whole crown this lobe is part of. */
+  crown?: CrownShade;
+  /** Brightness of this lobe (default 1). */
+  tone?: number;
+}
+
+/**
+ * The ellipsoid around a tree's whole crown. Its lobes take part of their
+ * normals from it, so the crown lights as one soft volume, and their colour
+ * darkens towards its inside (baked ambient occlusion).
+ */
+interface CrownShade {
+  centre: V3;
+  radii: V3;
+  /** How far lobe normals bend towards the crown's (0..1). */
+  normalBlend: number;
+}
+
+/** Normalised ellipsoid radius of p in a crown (1 on its surface). */
+function crownDepth(c: CrownShade, p: V3): number {
+  return Math.hypot((p[0] - c.centre[0]) / c.radii[0], (p[1] - c.centre[1]) / c.radii[1], (p[2] - c.centre[2]) / c.radii[2]);
+}
+
+/** Outward normal of a crown's ellipsoid at p. */
+function crownNormal(c: CrownShade, p: V3): V3 {
+  return norm([
+    (p[0] - c.centre[0]) / (c.radii[0] * c.radii[0]),
+    (p[1] - c.centre[1]) / (c.radii[1] * c.radii[1]),
+    (p[2] - c.centre[2]) / (c.radii[2] * c.radii[2]),
+  ]);
 }
 
 /** A lumpy ellipsoid (crowns, bushes, rocks). */
@@ -318,8 +355,17 @@ function blob(b: ModelBuilder, o: BlobOpts): void {
     const k = 1 + (o.rng.next() - 0.5) * 2 * o.noise;
     return [o.centre[0] + v[0] * o.radii[0] * k, o.centre[1] + v[1] * o.radii[1] * k, o.centre[2] + v[2] * o.radii[2] * k];
   });
-  const shade = verts.map(() => 1 + (o.rng.next() - 0.5) * 0.18);
+  const tone = o.tone ?? 1;
+  const shade = verts.map(() => tone * (1 + (o.rng.next() - 0.5) * 0.18));
+  const crown = o.crown;
   const colOf = (i: number): V3 => {
+    if (crown) {
+      // Light at the crown's outer surface and top, dark deep inside and below.
+      const p = pts[i];
+      const t = Math.max(0, Math.min(1, (p[1] - crown.centre[1] + crown.radii[1]) / (2 * crown.radii[1])));
+      const ao = 0.5 + 0.5 * smoothstep(0.35, 1.05, crownDepth(crown, p));
+      return scale3(lerp3(o.bottom, o.top, t), shade[i] * ao);
+    }
     const t = Math.max(0, Math.min(1, (verts[i][1] + 1) / 2));
     return scale3(lerp3(o.bottom, o.top, t), shade[i]);
   };
@@ -345,7 +391,10 @@ function blob(b: ModelBuilder, o: BlobOpts): void {
       acc[i][2] += out[2];
     }
   }
-  const ns = acc.map((n, i) => norm(lerp3(norm(n), verts[i], 0.5)));
+  const ns = acc.map((n, i) => {
+    const own = norm(lerp3(norm(n), verts[i], 0.5));
+    return crown ? norm(lerp3(own, crownNormal(crown, pts[i]), crown.normalBlend)) : own;
+  });
   for (const [a, c, d] of faces) {
     const v = (i: number): Vtx => ({ p: pts[i], n: ns[i], c: colOf(i), w: windAt(pts[i][1], o.plantHeight) });
     b.tri(v(a), v(c), v(d), o.foliage);
@@ -353,11 +402,11 @@ function blob(b: ModelBuilder, o: BlobOpts): void {
 }
 
 // --- palette (linear albedo) ---
-const BARK: V3 = [0.075, 0.05, 0.032];
-const BARK_DARK: V3 = [0.045, 0.03, 0.02];
+const BARK: V3 = [0.105, 0.08, 0.058];
+const BARK_DARK: V3 = [0.06, 0.045, 0.032];
 const NEEDLES: V3 = [0.03, 0.068, 0.03];
-const NEEDLES_TIP: V3 = [0.05, 0.105, 0.04];
-const NEEDLES_UNDER: V3 = [0.016, 0.034, 0.016];
+const NEEDLES_TIP: V3 = [0.055, 0.112, 0.042];
+const NEEDLES_UNDER: V3 = [0.022, 0.046, 0.022];
 const LEAVES_DARK: V3 = [0.035, 0.075, 0.02];
 const LEAVES: V3 = [0.075, 0.15, 0.04];
 const PALM_TRUNK: V3 = [0.14, 0.105, 0.07];
@@ -388,65 +437,275 @@ const JUNGLE_H = 20;
 const DEAD_H = 7.5;
 const REEDS_H = 2.2;
 
-function coniferDetail(rng: Rng): ModelData {
-  const b = new ModelBuilder();
-  tube(b, { path: [[0, -0.6, 0], [0, 3.2, 0]], radii: [0.3, 0.2], sides: 6, colors: [BARK_DARK, BARK], plantHeight: CONIFER_H, foliage: 0 });
-  const layers = 4;
-  for (let k = 0; k < layers; k++) {
-    const t = k / (layers - 1);
-    cone(b, {
-      y0: 2.0 + k * 2.35,
-      height: 4.3 - t * 1.4,
-      radius: 2.7 - t * 1.55,
-      sides: 9,
-      base: lerp3(NEEDLES, NEEDLES_TIP, t * 0.3),
-      tip: NEEDLES_TIP,
-      under: NEEDLES_UNDER,
-      jitter: 0.12,
-      plantHeight: CONIFER_H,
-      foliage: 1,
-      rng,
-      rotation: k * 0.7,
+// --- conifer: a straight trunk under 6-8 ragged, drooping tiers ---
+
+interface ConiferTier {
+  /** Height of the tier's outer ring before it droops. */
+  y0: number;
+  height: number;
+  radius: number;
+  droop: number;
+  rotation: number;
+  /** Baked shading: lower tiers sit in the shade of the ones above. */
+  ao: number;
+}
+
+interface ConiferPlan {
+  tiers: ConiferTier[];
+  /** Tip of the tree. */
+  top: number;
+  /** Lowest foliage (the bottom tier's drooped edge). */
+  bottom: number;
+}
+
+function planConifer(rng: Rng): ConiferPlan {
+  const n = 6 + Math.min(2, Math.floor(rng.next() * 3));
+  const base = 1.3 + 0.9 * rng.next();
+  const top = 11.2 + 1.6 * rng.next();
+  const tiers: ConiferTier[] = [];
+  for (let k = 0; k < n; k++) {
+    const t = k / (n - 1);
+    tiers.push({
+      y0: base + (top - 2.6 - base) * t,
+      height: 3.3 - 1.2 * t,
+      radius: (2.8 - 2.0 * Math.pow(t, 0.85)) * (0.9 + 0.2 * rng.next()),
+      droop: (0.35 + 0.4 * rng.next()) * (1 - 0.6 * t),
+      rotation: rng.next() * Math.PI * 2,
+      ao: 0.62 + 0.38 * t,
     });
   }
+  return { tiers, top, bottom: tiers[0].y0 - tiers[0].droop };
+}
+
+/**
+ * One conifer tier: from its apex down through a middle ring to a ragged,
+ * drooping outer edge, closed by an underside that slopes up to the trunk.
+ * 4 triangles per side.
+ */
+function coniferTier(b: ModelBuilder, tier: ConiferTier, sides: number, rng: Rng): void {
+  const { y0, height: h, radius: r, ao } = tier;
+  const apex: V3 = [0, y0 + h, 0];
+  const yMid = y0 + h * 0.45;
+  const under: V3 = [0, y0 + h * 0.28, 0];
+  const mid: V3[] = [];
+  const outer: V3[] = [];
+  const dirs: V3[] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = tier.rotation + (i / sides) * Math.PI * 2;
+    const d: V3 = [Math.cos(a), 0, Math.sin(a)];
+    const rm = r * 0.5 * (0.92 + 0.16 * rng.next());
+    const ro = r * (i % 2 === 0 ? 1.1 : 0.8) * (0.85 + 0.3 * rng.next());
+    const yo = y0 - tier.droop * (i % 2 === 0 ? 1.2 + 0.6 * rng.next() : 0.4 + 0.4 * rng.next());
+    mid.push([d[0] * rm, yMid, d[2] * rm]);
+    outer.push([d[0] * ro, yo, d[2] * ro]);
+    dirs.push(d);
+  }
+  // Profile normals in (radial, up): the upper slope and the drooping lower slope.
+  const profile = (run: number, drop: number, d: V3): V3 => norm([d[0] * drop, run, d[2] * drop]);
+  const tip = scale3(NEEDLES_TIP, ao);
+  const midCol = scale3(lerp3(NEEDLES, NEEDLES_TIP, 0.35), ao);
+  const underCol = scale3(lerp3(NEEDLES_UNDER, NEEDLES, 0.7), ao);
+  const ph = CONIFER_H;
+  for (let i = 0; i < sides; i++) {
+    const k = (i + 1) % sides;
+    const nUp = (j: number): V3 => profile(r * 0.5, h * 0.55, dirs[j]);
+    const nLow = (j: number): V3 => profile(r * 0.5, yMid - outer[j][1], dirs[j]);
+    const nMid = (j: number): V3 => norm(lerp3(nUp(j), nLow(j), 0.5));
+    // Branch tips catch the light: the edge is a little lighter, with some jitter.
+    const edge = (j: number): V3 => scale3(lerp3(NEEDLES, NEEDLES_TIP, 0.6), ao * (0.92 + 0.16 * ((j * 7) % 5) / 4));
+    const vMid = (j: number): Vtx => ({ p: mid[j], n: nMid(j), c: midCol, w: windAt(mid[j][1], ph) });
+    const vOut = (j: number): Vtx => ({ p: outer[j], n: norm(lerp3(nLow(j), dirs[j], 0.2)), c: edge(j), w: windAt(outer[j][1], ph) });
+    const apexN = norm(lerp3(nUp(i), [0, 1, 0], 0.5));
+    b.tri({ p: apex, n: apexN, c: tip, w: windAt(apex[1], ph) }, vMid(i), vMid(k), 1);
+    b.tri(vMid(i), vOut(i), vOut(k), 1);
+    b.tri(vMid(i), vOut(k), vMid(k), 1);
+    // Underside: facing down and out, so the sky and the light through the needles still reach it.
+    const uN = (j: number): V3 => norm(lerp3([0, -1, 0], dirs[j], 0.45));
+    b.tri(
+      { p: outer[i], n: uN(i), c: underCol, w: windAt(outer[i][1], ph) },
+      { p: outer[k], n: uN(k), c: underCol, w: windAt(outer[k][1], ph) },
+      { p: under, n: [0, -1, 0], c: underCol, w: windAt(under[1], ph) },
+      1,
+    );
+  }
+}
+
+function coniferDetail(plan: ConiferPlan, rng: Rng): ModelData {
+  const b = new ModelBuilder();
+  tube(b, {
+    path: [[0, -0.6, 0], [0, 0.4, 0], [0, plan.top * 0.45, 0], [0, plan.top * 0.8, 0]],
+    radii: [0.4, 0.3, 0.2, 0.08],
+    sides: 6,
+    colors: [BARK_DARK, BARK, BARK, BARK],
+    plantHeight: CONIFER_H,
+    foliage: 0,
+  });
+  for (const tier of plan.tiers) coniferTier(b, tier, 10, rng);
+  // The leader: a thin spike above the top tier.
+  const last = plan.tiers[plan.tiers.length - 1];
+  cone(b, { y0: last.y0 + last.height * 0.6, height: plan.top - last.y0 - last.height * 0.6, radius: 0.32, sides: 5, base: NEEDLES, tip: NEEDLES_TIP, plantHeight: CONIFER_H, foliage: 1, rng });
   return b.build();
 }
 
-function coniferSimple(rng: Rng): ModelData {
+/** Radius of a conifer plan's tiers at fraction t (0 bottom, 1 top) of its tier list. */
+function tierRadius(plan: ConiferPlan, t: number): number {
+  const f = t * (plan.tiers.length - 1);
+  const i = Math.min(Math.floor(f), plan.tiers.length - 2);
+  const u = f - i;
+  return plan.tiers[i].radius * (1 - u) + plan.tiers[i + 1].radius * u;
+}
+
+function coniferSimple(plan: ConiferPlan, rng: Rng): ModelData {
   const b = new ModelBuilder();
-  const layers: [number, number, number][] = [
-    [1.8, 5.4, 2.6],
-    [5.0, 4.6, 2.0],
-    [8.0, 3.95, 1.3],
+  const span = plan.top - plan.bottom;
+  const cones: [number, number, number][] = [
+    [plan.bottom, span * 0.5, tierRadius(plan, 0) * 1.0],
+    [plan.bottom + span * 0.3, span * 0.45, tierRadius(plan, 0.42)],
+    [plan.bottom + span * 0.58, span * 0.42, tierRadius(plan, 0.75)],
   ];
-  layers.forEach(([y0, height, radius], k) => {
-    cone(b, { y0, height, radius, sides: 5, base: lerp3(NEEDLES, NEEDLES_TIP, k * 0.15), tip: NEEDLES_TIP, plantHeight: CONIFER_H, foliage: 1, rng, rotation: k * 0.6 });
+  cones.forEach(([y0, height, radius], k) => {
+    const base = scale3(lerp3(NEEDLES, NEEDLES_TIP, 0.3), 0.75 + 0.1 * k);
+    cone(b, { y0, height, radius, sides: 5, base, tip: scale3(NEEDLES_TIP, 0.95), plantHeight: CONIFER_H, foliage: 1, rng, rotation: k * 0.6 });
   });
   return b.build(SIMPLE_VERTS);
 }
 
-function coniferDistant(rng: Rng): ModelData {
+function coniferDistant(plan: ConiferPlan, rng: Rng): ModelData {
   const b = new ModelBuilder();
-  cone(b, { y0: 1.4, height: 10.6, radius: 2.5, sides: 4, base: NEEDLES, tip: NEEDLES_TIP, plantHeight: CONIFER_H, foliage: 1, rng });
+  const y0 = plan.bottom + 0.2;
+  cone(b, { y0, height: plan.top - y0, radius: tierRadius(plan, 0) * 0.9, sides: 4, base: scale3(NEEDLES, 0.9), tip: NEEDLES_TIP, plantHeight: CONIFER_H, foliage: 1, rng });
   return b.build(DISTANT_VERTS);
 }
 
-function broadleafDetail(rng: Rng): ModelData {
+// --- broadleaf: a leaning trunk, 3-4 limbs, a crown of overlapping lobes ---
+
+interface Lobe {
+  centre: V3;
+  radii: V3;
+  /** Icosphere detail: 1 for the big lobes, 0 for the small ones. */
+  detail: number;
+  tone: number;
+}
+
+interface BroadleafPlan {
+  trunk: V3[];
+  trunkRadii: number[];
+  /** Each limb: base, bend, end (inside its lobe). */
+  limbs: V3[][];
+  lobes: Lobe[];
+  crown: CrownShade;
+  /** Foliage bounds. */
+  min: V3;
+  max: V3;
+}
+
+function planBroadleaf(rng: Rng): BroadleafPlan {
+  const leanAngle = rng.next() * Math.PI * 2;
+  const lean = 0.04 + 0.08 * rng.next();
+  const lx = Math.cos(leanAngle) * lean;
+  const lz = Math.sin(leanAngle) * lean;
+  const at = (y: number): V3 => [lx * y, y, lz * y];
+  const split = 2.3 + 1.1 * rng.next();
+  const bend = at(split * 0.6);
+  bend[0] += (rng.next() - 0.5) * 0.12;
+  bend[2] += (rng.next() - 0.5) * 0.12;
+  const cy = split + 3.8 + 0.8 * rng.next();
+  // The leader runs on up into the middle of the crown, so its end stays hidden.
+  const trunk: V3[] = [[0, -0.6, 0], at(0.5), bend, at(split), at(cy)];
+  const trunkRadii = [0.5, 0.37, 0.31, 0.27, 0.07];
+
+  const rx = 3.3 + 0.7 * rng.next();
+  const crown: CrownShade = {
+    centre: at(cy),
+    radii: [rx, 2.4 + 0.6 * rng.next(), rx * (0.85 + 0.3 * rng.next())],
+    normalBlend: 0.55,
+  };
+  const c = crown.centre;
+  const R = crown.radii;
+  const limbs: V3[][] = [];
+  const lobes: Lobe[] = [];
+  const tone = (): number => 0.9 + 0.2 * rng.next();
+  const n = rng.next() < 0.5 ? 3 : 4;
+  const a0 = rng.next() * Math.PI * 2;
+  for (let k = 0; k < n; k++) {
+    const a = a0 + (k / n) * Math.PI * 2 + (rng.next() - 0.5) * 0.7;
+    const d: V3 = [Math.cos(a), 0, Math.sin(a)];
+    const reach = 0.5 + 0.2 * rng.next();
+    const base = at(split - 0.3 + 0.6 * rng.next());
+    const end: V3 = [c[0] + d[0] * R[0] * reach, cy + (rng.next() - 0.55) * R[1] * 0.7, c[2] + d[2] * R[2] * reach];
+    const mid: V3 = [base[0] + (end[0] - base[0]) * 0.45, base[1] + (end[1] - base[1]) * 0.65, base[2] + (end[2] - base[2]) * 0.45];
+    limbs.push([base, mid, end]);
+    const big = 1.5 + 0.5 * rng.next();
+    lobes.push({ centre: [end[0], end[1] + 0.3, end[2]], radii: [big, big * 0.78, big], detail: 1, tone: tone() });
+    // A smaller lobe beside it, along the crown's edge.
+    const side = rng.next() < 0.5 ? -1 : 1;
+    const off = (1.0 + 0.5 * rng.next()) * side;
+    const small = 1.0 + 0.4 * rng.next();
+    lobes.push({
+      centre: [end[0] - d[2] * off, end[1] - 0.4 + 0.8 * rng.next(), end[2] + d[0] * off],
+      radii: [small, small * 0.8, small],
+      detail: 0,
+      tone: tone(),
+    });
+  }
+  const topR = R[0] * 0.6;
+  lobes.push({ centre: [c[0] + (rng.next() - 0.5) * 0.6, cy + R[1] * 0.5, c[2] + (rng.next() - 0.5) * 0.6], radii: [topR, topR * 0.75, topR], detail: 1, tone: tone() });
+  const fillers = 2 + (rng.next() < 0.5 ? 1 : 0);
+  for (let k = 0; k < fillers; k++) {
+    const a = rng.next() * Math.PI * 2;
+    const e = -0.2 + 0.8 * rng.next();
+    const r = 1.1 + 0.5 * rng.next();
+    lobes.push({
+      centre: [c[0] + Math.cos(a) * Math.cos(e) * R[0] * 0.55, cy + Math.sin(e) * R[1] * 0.55, c[2] + Math.sin(a) * Math.cos(e) * R[2] * 0.55],
+      radii: [r, r * 0.8, r],
+      detail: 0,
+      tone: tone(),
+    });
+  }
+  const min: V3 = [Infinity, Infinity, Infinity];
+  const max: V3 = [-Infinity, -Infinity, -Infinity];
+  for (const l of lobes) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], l.centre[i] - l.radii[i]);
+      max[i] = Math.max(max[i], l.centre[i] + l.radii[i]);
+    }
+  }
+  return { trunk, trunkRadii, limbs, lobes, crown, min, max };
+}
+
+function broadleafDetail(plan: BroadleafPlan, rng: Rng): ModelData {
   const b = new ModelBuilder();
-  tube(b, { path: [[0, -0.6, 0], [0, 2.6, 0], [0.1, 5.0, 0.05]], radii: [0.4, 0.32, 0.24], sides: 6, colors: [BARK_DARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
-  // Two limbs reaching into the crown.
-  tube(b, { path: [[0.05, 3.2, 0], [1.7, 5.7, 0.7]], radii: [0.17, 0.08], sides: 4, colors: [BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
-  tube(b, { path: [[0, 3.5, 0], [-1.4, 5.9, -1.1]], radii: [0.15, 0.07], sides: 4, colors: [BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
-  const lobes: [V3, V3][] = [
-    [[0, 7.5, 0], [3.3, 2.7, 3.3]],
-    [[2.2, 6.4, 0.9], [2.2, 1.9, 2.2]],
-    [[-1.9, 6.6, -1.3], [2.1, 1.8, 2.1]],
-    [[-0.5, 6.3, 2.2], [2.0, 1.7, 2.0]],
-  ];
-  for (const [c, r] of lobes) {
-    blob(b, { centre: c, radii: r, detail: 0, noise: 0.13, bottom: LEAVES_DARK, top: LEAVES, plantHeight: BROADLEAF_H, foliage: 1, rng });
+  tube(b, { path: plan.trunk, radii: plan.trunkRadii, sides: 6, colors: [BARK_DARK, BARK, BARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
+  for (const limb of plan.limbs) {
+    tube(b, { path: limb, radii: [0.17, 0.11, 0.05], sides: 4, colors: [BARK, BARK, BARK], plantHeight: BROADLEAF_H, foliage: 0 });
+  }
+  for (const l of plan.lobes) {
+    blob(b, { centre: l.centre, radii: l.radii, detail: l.detail, noise: 0.14, bottom: LEAVES_DARK, top: LEAVES, plantHeight: BROADLEAF_H, foliage: 1, rng, crown: plan.crown, tone: l.tone });
   }
   return b.build();
+}
+
+function broadleafSimple(plan: BroadleafPlan): ModelData {
+  const b = new ModelBuilder();
+  const cx = (plan.min[0] + plan.max[0]) / 2;
+  const cz = (plan.min[2] + plan.max[2]) / 2;
+  const r = ((plan.max[0] - plan.min[0]) + (plan.max[2] - plan.min[2])) / 4;
+  const y0 = plan.min[1];
+  const y1 = plan.max[1];
+  const h = y1 - y0;
+  crown(b, y0 + h * 0.3, r * 1.02, y0 + h * 0.62, r * 0.92, y0 + h * 0.05, y1, 3, scale3(LEAVES_DARK, 0.85), scale3(LEAVES, 0.92), BROADLEAF_H, cx, cz);
+  trunkCard(b, -0.4, y0 + h * 0.25, 0.36, 0.2, BARK, BROADLEAF_H);
+  return b.build(SIMPLE_VERTS);
+}
+
+function broadleafDistant(plan: BroadleafPlan): ModelData {
+  const b = new ModelBuilder();
+  const cx = (plan.min[0] + plan.max[0]) / 2;
+  const cz = (plan.min[2] + plan.max[2]) / 2;
+  const r = ((plan.max[0] - plan.min[0]) + (plan.max[2] - plan.min[2])) / 4;
+  const h = plan.max[1] - plan.min[1];
+  bipyramid(b, [cx, plan.min[1] + h * 0.42, cz], r * 1.1, h * 0.58, h * 0.42, 3, scale3(LEAVES_DARK, 0.85), scale3(LEAVES, 0.92), BROADLEAF_H, 1);
+  return b.build(DISTANT_VERTS);
 }
 
 /** A double cone around a ring (a cheap crown): `sides` faces up, `sides` down. */
@@ -484,18 +743,18 @@ function bipyramid(b: ModelBuilder, centre: V3, r: number, up: number, down: num
  * A rounded crown for few triangles: two staggered rings between a bottom
  * and a top apex (4 * sides triangles), with spherical normals.
  */
-function crown(b: ModelBuilder, y0: number, r0: number, y1: number, r1: number, yBottom: number, yTop: number, sides: number, bottom: V3, top: V3, plantHeight: number): void {
-  const centre: V3 = [0, (y0 + y1) / 2, 0];
+function crown(b: ModelBuilder, y0: number, r0: number, y1: number, r1: number, yBottom: number, yTop: number, sides: number, bottom: V3, top: V3, plantHeight: number, cx = 0, cz = 0): void {
+  const centre: V3 = [cx, (y0 + y1) / 2, cz];
   const ring0: V3[] = [];
   const ring1: V3[] = [];
   for (let i = 0; i < sides; i++) {
     const a0 = (i / sides) * Math.PI * 2;
     const a1 = ((i + 0.5) / sides) * Math.PI * 2;
-    ring0.push([Math.cos(a0) * r0, y0, Math.sin(a0) * r0]);
-    ring1.push([Math.cos(a1) * r1, y1, Math.sin(a1) * r1]);
+    ring0.push([cx + Math.cos(a0) * r0, y0, cz + Math.sin(a0) * r0]);
+    ring1.push([cx + Math.cos(a1) * r1, y1, cz + Math.sin(a1) * r1]);
   }
-  const apexB: V3 = [0, yBottom, 0];
-  const apexT: V3 = [0, yTop, 0];
+  const apexB: V3 = [cx, yBottom, cz];
+  const apexT: V3 = [cx, yTop, cz];
   const span = Math.max(yTop - yBottom, 1e-3);
   const v = (p: V3): Vtx => ({
     p,
@@ -525,20 +784,6 @@ function trunkCard(b: ModelBuilder, y0: number, y1: number, w0: number, w1: numb
   }
 }
 
-function broadleafSimple(): ModelData {
-  const b = new ModelBuilder();
-  crown(b, 5.6, 3.5, 8.0, 3.3, 4.5, 10.3, 3, LEAVES_DARK, LEAVES, BROADLEAF_H);
-  trunkCard(b, -0.4, 5.4, 0.36, 0.2, BARK, BROADLEAF_H);
-  return b.build(SIMPLE_VERTS);
-}
-
-function broadleafDistant(): ModelData {
-  const b = new ModelBuilder();
-  bipyramid(b, [0, 6.6, 0], 3.6, 3.6, 2.2, 3, LEAVES_DARK, LEAVES, BROADLEAF_H, 1);
-  return b.build(DISTANT_VERTS);
-}
-
-/** Palm trunk centre line: leans and curves upward. */
 function palmPath(segments: number): V3[] {
   const path: V3[] = [];
   for (let s = 0; s <= segments; s++) {
@@ -710,10 +955,36 @@ function rockSimple(rng: Rng): ModelData {
 
 // --- jungle tree: tall pale trunk on buttress roots, broad flat crown ---
 
-function jungleDetail(rng: Rng): ModelData {
+/** A jungle tree variant: how high its crown sits (m, from the base design) and how wide it is. */
+interface JunglePlan {
+  lift: number;
+  width: number;
+  /** Lobe centre offsets (m) and size factors. */
+  jitter: [number, number, number, number][];
+}
+
+const JUNGLE_LOBES: [V3, V3][] = [
+  [[0.3, 16.2, 0.2], [4.6, 1.8, 4.6]],
+  [[2.9, 15.2, 1.4], [2.8, 1.4, 2.8]],
+  [[-2.6, 15.5, -1.7], [2.9, 1.5, 2.9]],
+  [[-1.2, 15.0, 2.6], [2.5, 1.3, 2.5]],
+  [[0.8, 17.4, -0.5], [2.6, 1.3, 2.6]],
+];
+
+function planJungle(rng: Rng): JunglePlan {
+  return {
+    lift: (rng.next() - 0.5) * 2.4,
+    width: 0.85 + 0.3 * rng.next(),
+    jitter: JUNGLE_LOBES.map(() => [(rng.next() - 0.5) * 1.2, (rng.next() - 0.5) * 0.6, (rng.next() - 0.5) * 1.2, 0.88 + 0.24 * rng.next()]),
+  };
+}
+
+function jungleDetail(plan: JunglePlan, rng: Rng): ModelData {
   const b = new ModelBuilder();
+  const L = plan.lift;
+  const W = plan.width;
   tube(b, {
-    path: [[0, -0.8, 0], [0, 4, 0], [0.15, 9, 0.1], [0.3, 14.2, 0.2]],
+    path: [[0, -0.8, 0], [0, 4, 0], [0.15, 9 + L * 0.5, 0.1], [0.3, 14.2 + L, 0.2]],
     radii: [0.5, 0.36, 0.3, 0.22],
     sides: 7,
     colors: [JUNGLE_BARK_DARK, JUNGLE_BARK, JUNGLE_BARK, JUNGLE_BARK],
@@ -734,32 +1005,39 @@ function jungleDetail(rng: Rng): ModelData {
     b.tri(v(root, m), v(foot, m), v(top, m), 0);
   }
   // Limbs out to the crown.
-  tube(b, { path: [[0.2, 11.5, 0.1], [2.6, 14.4, 1.2]], radii: [0.17, 0.09], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
-  tube(b, { path: [[0.2, 12.2, 0.1], [-2.4, 14.8, -1.6]], radii: [0.16, 0.08], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
+  tube(b, { path: [[0.2, 11.5 + L, 0.1], [2.6 * W, 14.4 + L, 1.2 * W]], radii: [0.17, 0.09], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
+  tube(b, { path: [[0.2, 12.2 + L, 0.1], [-2.4 * W, 14.8 + L, -1.6 * W]], radii: [0.16, 0.08], sides: 4, colors: [JUNGLE_BARK, JUNGLE_BARK], plantHeight: JUNGLE_H, foliage: 0 });
   // A wide, flat-topped crown of a few flattened lobes.
-  const lobes: [V3, V3][] = [
-    [[0.3, 16.2, 0.2], [4.6, 1.8, 4.6]],
-    [[2.9, 15.2, 1.4], [2.8, 1.4, 2.8]],
-    [[-2.6, 15.5, -1.7], [2.9, 1.5, 2.9]],
-    [[-1.2, 15.0, 2.6], [2.5, 1.3, 2.5]],
-    [[0.8, 17.4, -0.5], [2.6, 1.3, 2.6]],
-  ];
-  for (const [c, r] of lobes) {
-    blob(b, { centre: c, radii: r, detail: 0, noise: 0.14, bottom: JUNGLE_LEAVES_DARK, top: JUNGLE_LEAVES, plantHeight: JUNGLE_H, foliage: 1, rng });
-  }
+  const crownShade: CrownShade = { centre: [0.3, 16 + L, 0.2], radii: [5.6 * W, 2.4, 5.6 * W], normalBlend: 0.5 };
+  JUNGLE_LOBES.forEach(([c, r], i) => {
+    const [jx, jy, jz, k] = plan.jitter[i];
+    blob(b, {
+      centre: [c[0] * W + jx, c[1] + L + jy, c[2] * W + jz],
+      radii: [r[0] * W * k, r[1] * k, r[2] * W * k],
+      detail: 0,
+      noise: 0.14,
+      bottom: JUNGLE_LEAVES_DARK,
+      top: JUNGLE_LEAVES,
+      plantHeight: JUNGLE_H,
+      foliage: 1,
+      rng,
+      crown: crownShade,
+    });
+  });
   return b.build();
 }
 
-function jungleSimple(): ModelData {
+function jungleSimple(plan: JunglePlan): ModelData {
   const b = new ModelBuilder();
-  crown(b, 15.3, 5.0, 16.6, 4.4, 14.0, 18.4, 3, JUNGLE_LEAVES_DARK, JUNGLE_LEAVES, JUNGLE_H);
-  trunkCard(b, -0.6, 14.4, 0.5, 0.24, JUNGLE_BARK, JUNGLE_H);
+  const L = plan.lift;
+  crown(b, 15.3 + L, 5.0 * plan.width, 16.6 + L, 4.4 * plan.width, 14.0 + L, 18.4 + L, 3, scale3(JUNGLE_LEAVES_DARK, 0.9), scale3(JUNGLE_LEAVES, 0.92), JUNGLE_H);
+  trunkCard(b, -0.6, 14.4 + L, 0.5, 0.24, JUNGLE_BARK, JUNGLE_H);
   return b.build(SIMPLE_VERTS);
 }
 
-function jungleDistant(): ModelData {
+function jungleDistant(plan: JunglePlan): ModelData {
   const b = new ModelBuilder();
-  bipyramid(b, [0.2, 15.6, 0.1], 5.2, 2.4, 2.4, 3, JUNGLE_LEAVES_DARK, JUNGLE_LEAVES, JUNGLE_H, 1);
+  bipyramid(b, [0.2, 15.6 + plan.lift, 0.1], 5.2 * plan.width, 2.4, 2.4, 3, scale3(JUNGLE_LEAVES_DARK, 0.9), scale3(JUNGLE_LEAVES, 0.92), JUNGLE_H, 1);
   return b.build(DISTANT_VERTS);
 }
 
@@ -907,29 +1185,46 @@ function reedsSimple(rng: Rng): ModelData {
 /** Builds every species' models (deterministic: same models in every world). */
 export function buildModels(): SpeciesModels {
   const rng = new Rng(0x5eed);
-  const detail: ModelData[] = new Array<ModelData>(SPECIES_COUNT);
-  const simple: ModelData[] = new Array<ModelData>(SPECIES_COUNT);
-  const distant: (ModelData | null)[] = new Array<ModelData | null>(SPECIES_COUNT).fill(null);
-  detail[SP_CONIFER] = coniferDetail(rng);
-  simple[SP_CONIFER] = coniferSimple(rng);
-  distant[SP_CONIFER] = coniferDistant(rng);
-  detail[SP_BROADLEAF] = broadleafDetail(rng);
-  simple[SP_BROADLEAF] = broadleafSimple();
-  distant[SP_BROADLEAF] = broadleafDistant();
-  detail[SP_PALM] = palmDetail(rng);
-  simple[SP_PALM] = palmSimple();
-  detail[SP_CACTUS] = cactusDetail();
-  simple[SP_CACTUS] = cactusSimple();
-  detail[SP_BUSH] = bushDetail(rng);
-  simple[SP_BUSH] = bushSimple();
-  detail[SP_ROCK] = rockDetail(rng);
-  simple[SP_ROCK] = rockSimple(rng);
-  detail[SP_JUNGLE] = jungleDetail(rng);
-  simple[SP_JUNGLE] = jungleSimple();
-  distant[SP_JUNGLE] = jungleDistant();
-  detail[SP_DEAD] = deadDetail();
-  simple[SP_DEAD] = deadSimple();
-  detail[SP_REEDS] = reedsDetail(rng);
-  simple[SP_REEDS] = reedsSimple(rng);
+  const detail: ModelData[][] = [];
+  const simple: ModelData[][] = [];
+  const distant: (ModelData | null)[][] = [];
+  for (let s = 0; s < SPECIES_COUNT; s++) {
+    detail.push([]);
+    simple.push([]);
+    distant.push([]);
+  }
+  const one = (s: number, d: ModelData, m: ModelData): void => {
+    detail[s].push(d);
+    simple[s].push(m);
+    distant[s].push(null);
+  };
+  // Each tree variant has its own random stream, so changing one leaves the others alone.
+  for (let v = 0; v < variantCount(SP_CONIFER); v++) {
+    const r = new Rng(0xc0f1 + v * 0x9e37);
+    const plan = planConifer(r);
+    detail[SP_CONIFER].push(coniferDetail(plan, r));
+    simple[SP_CONIFER].push(coniferSimple(plan, r));
+    distant[SP_CONIFER].push(coniferDistant(plan, r));
+  }
+  for (let v = 0; v < variantCount(SP_BROADLEAF); v++) {
+    const r = new Rng(0xb10a + v * 0x9e37);
+    const plan = planBroadleaf(r);
+    detail[SP_BROADLEAF].push(broadleafDetail(plan, r));
+    simple[SP_BROADLEAF].push(broadleafSimple(plan));
+    distant[SP_BROADLEAF].push(broadleafDistant(plan));
+  }
+  for (let v = 0; v < variantCount(SP_JUNGLE); v++) {
+    const r = new Rng(0x1a9e + v * 0x9e37);
+    const plan = planJungle(r);
+    detail[SP_JUNGLE].push(jungleDetail(plan, r));
+    simple[SP_JUNGLE].push(jungleSimple(plan));
+    distant[SP_JUNGLE].push(jungleDistant(plan));
+  }
+  one(SP_PALM, palmDetail(rng), palmSimple());
+  one(SP_CACTUS, cactusDetail(), cactusSimple());
+  one(SP_BUSH, bushDetail(rng), bushSimple());
+  one(SP_ROCK, rockDetail(rng), rockSimple(rng));
+  one(SP_DEAD, deadDetail(), deadSimple());
+  one(SP_REEDS, reedsDetail(rng), reedsSimple(rng));
   return { detail, simple, distant };
 }

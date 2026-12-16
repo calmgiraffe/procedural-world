@@ -1,6 +1,6 @@
 // Vegetation surface: the terrain's lighting model (sun with shadows, sky and
-// ground ambient, height fog), with wrapped diffuse and a little transmitted
-// light for leaves. Prepended: three's common/shadow chunks and world.glsl.
+// ground ambient, height fog), with wrapped diffuse and transmitted light for
+// leaves, whose ambient leans towards the sky so undersides are never black. Prepended: three's common/shadow chunks and world.glsl.
 
 varying vec3 vWorldPos;
 varying vec3 vNormal;
@@ -22,11 +22,13 @@ void main() {
   #endif
   float ndl = dot(N, uLightDir);
   float diffuse = mix(max(ndl, 0.0), max((ndl + 0.55) / 1.55, 0.0), vFoliage);
-  // Sunlight through leaves when looking toward the sun.
+  // Sunlight through the leaves: faces turned away from the sun glow a little,
+  // more when looking toward the sun. Some of it survives the crown's own shadow.
   vec3 V = (cameraPosition - vWorldPos) / max(dist, 1e-3);
-  float through = vFoliage * 0.3 * pow(max(dot(-V, uLightDir), 0.0), 4.0);
-  // Leaves inside a crown see less of the sky.
-  float ao = mix(1.0, 0.8, vFoliage);
-  vec3 color = vColor * (uLightColor * (diffuse + through) * shadow + hemiAmbient(N) * ao);
+  float through = vFoliage * (0.16 * max(-ndl, 0.0) + 0.3 * pow(max(dot(-V, uLightDir), 0.0), 4.0));
+  // Leaves scatter skylight to each other: their ambient moves part way to the sky's.
+  vec3 ambient = mix(hemiAmbient(N), hemiAmbient(vec3(0.0, 1.0, 0.0)), 0.35 * vFoliage);
+  float ao = mix(1.0, 0.9, vFoliage);
+  vec3 color = vColor * (uLightColor * (diffuse * shadow + through * mix(0.35, 1.0, shadow)) + ambient * ao);
   writeColor(applyFog(color, vWorldPos, dist));
 }
