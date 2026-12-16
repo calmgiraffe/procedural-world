@@ -103,6 +103,8 @@ const PRESETS: Preset[] = [
   { name: 'town-street', town: { kind: 'town', street: true }, aboveGround: 1.7, yaw: 0, pitch: -2, time: 15.5 },
   { name: 'house-close', building: { kind: 'house', nth: 1 }, aboveGround: 2.2, yaw: 18, pitch: 6, back: 14, time: 15.5 },
   { name: 'shop-close', building: { kind: 'shop' }, aboveGround: 1.8, yaw: -20, pitch: 8, back: 12, time: 10.5 },
+  { name: 'house-inside', building: { kind: 'house', nth: 1 }, aboveGround: 1.7, yaw: 0, pitch: -12, back: -2.5, time: 15.5 },
+  { name: 'house-inside-turned', building: { kind: 'house', nth: 1 }, aboveGround: 1.7, yaw: -35, pitch: -8, back: -3, time: 15.5 },
   { name: 'church-close', building: { kind: 'church' }, aboveGround: 2, yaw: 25, pitch: 14, back: 30, time: 16.5 },
   { name: 'walk-taiga', border: { a: 'taiga', b: null, minEach: 0.95 }, yaw: 120, pitch: 0, time: 11, mode: 'walk' },
 ];

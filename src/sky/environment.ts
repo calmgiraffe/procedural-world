@@ -34,6 +34,8 @@ const SKY_INTENSITY = 20;
 const SUN_LIGHT = 1.25;
 const MOON_LIGHT = new Color(0.32, 0.4, 0.58).multiplyScalar(0.11);
 const SHADOW_RANGE = 900;
+/** Shadow depth bias in metres on the near cascade (walls are 0.25 m thick). */
+const SHADOW_DEPTH_BIAS = 0.12;
 /**
  * The shadow direction moves only once the light is this far from it: 0.25°,
  * one step per real second at normal speed (the sun moves 15° per minute).
@@ -136,9 +138,21 @@ export class Environment {
     this.light.shadow.mapSize.set(2048, 2048);
     this.light.shadow.camera.near = 1;
     this.light.shadow.camera.far = SHADOW_RANGE;
-    this.light.shadow.bias = -0.0004;
     this.light.shadow.normalBias = 0.35;
     this.light.shadow.radius = 1.5;
+    // three's bias is in depth-buffer units, and the cascades' depth range
+    // follows the view direction (1.2–2.3 km for the near cascade), so a
+    // fixed bias was 0.5–0.9 m of depth: more than a wall (0.25 m), letting
+    // sun through walls in a patch that moved as the camera turned. Hold it
+    // at SHADOW_DEPTH_BIAS metres on the near cascade instead (the far one
+    // shares the uniform and gets proportionally more, which it can use).
+    const shadow = this.light.shadow;
+    const fitCascades = shadow.updateMatrices.bind(shadow);
+    shadow.updateMatrices = (light, viewCamera) => {
+      fitCascades(light, viewCamera);
+      const near = shadow.getCamera(0);
+      shadow.bias = -SHADOW_DEPTH_BIAS / Math.max(1, near.far - near.near);
+    };
     scene.add(this.light);
   }
 

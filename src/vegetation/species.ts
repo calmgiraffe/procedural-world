@@ -157,13 +157,13 @@ export interface SpeciesRanges {
 }
 
 export const SPECIES_RANGES: readonly SpeciesRanges[] = [
-  { detail: 80, simple: 520, distant: 1500 }, // conifer
-  { detail: 80, simple: 520, distant: 1500 }, // broadleaf
+  { detail: 150, simple: 800, distant: 1500 }, // conifer
+  { detail: 150, simple: 800, distant: 1500 }, // broadleaf
   { detail: 130, simple: 900, distant: 0 }, // palm
   { detail: 110, simple: 700, distant: 0 }, // cactus
   { detail: 60, simple: 300, distant: 0 }, // bush
   { detail: 80, simple: 420, distant: 0 }, // rock
-  { detail: 80, simple: 520, distant: 1500 }, // jungle
+  { detail: 150, simple: 800, distant: 1500 }, // jungle
   { detail: 110, simple: 650, distant: 0 }, // deadTree
   { detail: 45, simple: 200, distant: 0 }, // reeds
 ];
@@ -175,7 +175,7 @@ export const FADE_FRACTION = 0.15;
  * they shrink out of the shadow pass over its last FADE_FRACTION. Further out a
  * plant's shadow covers a few shadow-map texels at most.
  */
-export const SIMPLE_SHADOW_END = 250;
+export const SIMPLE_SHADOW_END = 400;
 
 /** Largest distance at which any species is drawn. */
 export const MAX_VEGETATION_DISTANCE = Math.max(...SPECIES_RANGES.map((r) => Math.max(r.simple, r.distant)));
