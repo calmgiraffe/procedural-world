@@ -113,10 +113,12 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
   - heights
   - normals with flow and erosion
   - climate (temperature, moisture, forest clumping, colour variation)
+  - a town surface mask (distances to streets and footprints)
   - placed vegetation
+  - on an island, the merged mesh of the buildings the chunk owns
 
   All of it is sent as typed arrays in the transfer list, so nothing is copied.
-- **No vertex buffers are sent.** On the GPU a chunk is three small textures plus vegetation instances.
+- **No terrain vertex buffers are sent.** On the GPU a chunk is a few small textures plus vegetation instances (and its buildings' mesh).
 - **Loading:**
   - The manager keeps every chunk within 2.5 km loaded.
   - It asks for missing chunks nearest-first, favouring what is in front of the camera.
@@ -241,7 +243,7 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
 
 ### 12. Towns and loot spots (`src/world`)
 
-So far this is data only; drawing, terrain pads and collision come in later steps (docs/PLAN.md, stage D).
+Walls block walking, and decay and props come in later steps (docs/PLAN.md, stage D).
 
 - **Island plan** (`islandPlan.ts`): one pure plan per seed and island size, computed from the terrain before erosion. On a 2 km island it holds 1 large town, 3–5 villages and hamlets, and 10–20 lone farmhouses, barns and cabins. The counts scale with the island's area.
 - **Choosing sites:** a 16 m grid scores sites by slope and by how much ground around them is unusable (sea, beach, marsh, alpine). The best sites are laid out in turn, and the next candidate takes over when a layout falls short. Settlements are at least 400 m apart, lone buildings at least 120 m from everything else, and one village or hamlet sits by the coast. Towns and villages never stand in tundra. Where an island is too rugged for the full town, a plainer fallback town is laid out instead: a shorter main street is enough, and the square is optional. On islands under 2 km a town needs fewer buildings: 15 at 1 km, rising to 25 at 2 km.
@@ -251,6 +253,16 @@ So far this is data only; drawing, terrain pads and collision come in later step
   - Streets are level across and follow a smoothed height profile along their length, climbing at most 15%. The square may tilt up to 10% across, meeting the main street at its height. Every building sits on a flat pad, and no pad cuts or fills the ground by more than 2.5 m.
 - **Buildings** (`buildings.ts`): each records its size, storeys, roof, porch and door, plus its ground-floor furniture. Its loot spots lie on the floor by the walls or on shelves, counters and tables, and all can be reached from the door. Upper floors are sealed.
 - **Loot** (`loot.ts`): each site kind sets the chance that a spot holds an item and the odds of each of 4 tiers. Every site can roll the top tier; the large town just has better odds.
+- **Plan in the browser:** one worker computes the plan at start-up (0.2–0.4 s). The main thread keeps a copy and sends it to every worker before it asks for the island's chunks.
+- **Pads** (`pads.ts`): a chunk overlay after erosion, like every terrain change after it.
+  - Under each footprint (plus a 1 m apron) the ground is set exactly to the floor, and under each street to the street's surface.
+  - Around them a skirt blends back to the terrain, longer where more height is made up (2 m plus 2.5 m per meter of height, at most 10 m). Neighbouring pads blend by inverse squared distance.
+  - It is a pure function of the plan and each sample's position and height, so chunk borders stay bit-identical.
+  - The same module writes each chunk's surface mask. The terrain shader draws old asphalt (dirt for hamlet lanes) and trampled ground around buildings from it, and grass leaves streets and footprints bare. Plants keep clear of town ground in placement.
+- **Buildings** (`src/towns/buildingMesh.ts`, drawn by `townRenderer.ts`): the workers assemble each chunk's buildings into one mesh, one draw call per chunk.
+  - Walls have door and window openings with reveals, and glass set into the wall. The ground floor has a floor, a ceiling, plastered walls and its furniture.
+  - Roofs are gable, hip, flat behind a parapet, or gambrel, with overhangs. There are porches with posts and a shed roof, the church's tower and spire, the gas station's canopy and pumps, and the water tower.
+  - Colours come from each building's seeded variant. The shader adds siding, brick, shingles, metal ribs, logs and boards.
 
 ## Project layout
 
@@ -267,7 +279,8 @@ src/
   sky/           atmosphere model, time of day, sun and moon, sky dome
   render/        HDR target and tone-mapping pass
   player/        fly and walk controllers
-  world/         island plan: site choice, town layouts, buildings, loot spots
+  world/         island plan: site choice, town layouts, buildings, loot spots, terrain pads
+  towns/         building meshes (built in workers) and their renderer
   ui/            HUD, start screen
 scripts/         Playwright screenshot, performance and walking scripts
 tests/           Node tests (no test framework)
@@ -277,7 +290,7 @@ tests/           Node tests (no test framework)
 
 | Command | What it does |
 |---|---|
-| `npm test` | Seam, determinism and erosion tests for chunks; vegetation placement and model checks; biome, island and town-plan rules |
+| `npm test` | Seam, determinism and erosion tests for chunks; vegetation placement and model checks; biome, island and town-plan rules; town pads, plant clearance and building meshes |
 | `npm run shots -- <name>` | Saves screenshots from fixed camera presets to `screenshots/<name>/`, using headless Chrome. Fails on console or shader errors. `--only=a,b` picks presets; `--preview` tests the built `dist/`. |
 | `npm run perf` | Benchmark at 2560×1440: hovering, coast, eye level in a meadow, and a fast 6 km flight. Reports frame-time percentiles, slow frames and long tasks. `--unthrottled` removes vsync to show real frame cost. |
 | `npm run walktest` | Checks in the running app: ground contact, eye height, walk and run speed, a fitted jump arc, slope sliding, trunk collision, floating and diving, and the G toggle |

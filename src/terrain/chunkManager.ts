@@ -13,6 +13,7 @@ import type { ChunkSource } from './chunkSource.ts';
 import type { LodGrids } from './lodGrids.ts';
 import { TerrainChunk } from './terrainChunk.ts';
 import type { TerrainMaterials } from './terrainMaterial.ts';
+import type { IslandPlan } from '../world/islandPlan.ts';
 
 /** Exact integer key for chunk coordinates within ±2^20 chunks (±268,000 km). */
 export function chunkKey(cx: number, cz: number): number {
@@ -83,6 +84,8 @@ export class ChunkManager {
   private readonly erosion: boolean;
   private readonly island: number;
   private seed: number;
+  /** The current world's island plan once known (undefined: still computing). */
+  private knownPlan: IslandPlan | null | undefined = undefined;
   private missing = 0;
   private morphing = 0;
   private genMsTotal = 0;
@@ -121,6 +124,7 @@ export class ChunkManager {
   /** Drops everything and starts over with a new seed. */
   setSeed(seed: number): void {
     this.seed = seed;
+    this.knownPlan = undefined;
     for (const c of this.chunks.values()) this.removeChunk(c);
     this.chunks.clear();
     this.ready.length = 0;
@@ -176,6 +180,7 @@ export class ChunkManager {
       this.renderer.initTexture(chunk.textures.climate);
       this.renderer.initTexture(chunk.textures.biomeA);
       this.renderer.initTexture(chunk.textures.biomeB);
+      this.renderer.initTexture(chunk.textures.surface);
       this.chunks.set(key, chunk);
       this.root.add(chunk.mesh);
       this.onChunkAdded?.(chunk);
@@ -236,6 +241,8 @@ export class ChunkManager {
       }
     }
     this.missing = cand.length;
+    // An island's chunks wait for its plan (the pads and buildings come from it).
+    if (this.plan === undefined) return;
     const free = this.source.capacity - this.source.inFlight;
     if (free <= 0 || cand.length === 0) return;
     cand.sort((a, b) => a.score - b.score);
@@ -332,6 +339,13 @@ export class ChunkManager {
     const dz = Math.max(z0 - view.z, 0, view.z - (z0 + CHUNK_SIZE));
     const dy = Math.max(minH - view.y, 0, view.y - maxH);
     return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  /** The island plan of the current world: undefined while it is computed, null for none (or the infinite world). */
+  get plan(): IslandPlan | null | undefined {
+    if (this.island <= 0) return null;
+    if (this.knownPlan === undefined) this.knownPlan = this.source.plan(this.seed, this.island);
+    return this.knownPlan;
   }
 
   chunkAt(x: number, z: number): TerrainChunk | undefined {

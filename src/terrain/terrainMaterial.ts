@@ -22,6 +22,7 @@ import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { DETAIL_LAYER_COUNT } from './detailTextures.ts';
 import { TEMP_MAX, TEMP_MIN } from './heightfield.ts';
 import { FADE_FRACTION, MAX_VEGETATION_DISTANCE } from '../vegetation/species.ts';
+import { SURFACE_RANGE, SURFACE_SCALE } from '../world/pads.ts';
 import displaceGlsl from './shaders/displace.glsl?raw';
 import vertGlsl from './shaders/terrain.vert.glsl?raw';
 import depthVertGlsl from './shaders/terrainDepth.vert.glsl?raw';
@@ -34,6 +35,8 @@ export interface ChunkTextures {
   /** Region biome weights: biomes 0-3 and 4-7 (see ChunkData.biome). */
   biomeA: DataTexture;
   biomeB: DataTexture;
+  /** Town surface mask (see ChunkData.surface). */
+  surface: DataTexture;
 }
 
 function byteTexture(data: Uint8Array, size: number = CHUNK_SAMPLES): DataTexture {
@@ -46,7 +49,7 @@ function byteTexture(data: Uint8Array, size: number = CHUNK_SAMPLES): DataTextur
 }
 
 /** Wraps a chunk's arrays as GPU textures (no copies on the CPU side). */
-export function createChunkTextures(heights: Float32Array, normals: Uint8Array, climate: Uint8Array, biome: Uint8Array): ChunkTextures {
+export function createChunkTextures(heights: Float32Array, normals: Uint8Array, climate: Uint8Array, biome: Uint8Array, surface: Uint8Array): ChunkTextures {
   const height = new DataTexture(heights, CHUNK_SAMPLES, CHUNK_SAMPLES, RedFormat, FloatType);
   height.internalFormat = 'R32F';
   height.minFilter = NearestFilter;
@@ -60,6 +63,7 @@ export function createChunkTextures(heights: Float32Array, normals: Uint8Array, 
     climate: byteTexture(climate),
     biomeA: byteTexture(biome.subarray(0, half), BIOME_TEX_SIZE),
     biomeB: byteTexture(biome.subarray(half, 2 * half), BIOME_TEX_SIZE),
+    surface: byteTexture(surface),
   };
 }
 
@@ -69,6 +73,7 @@ export function disposeChunkTextures(t: ChunkTextures): void {
   t.climate.dispose();
   t.biomeA.dispose();
   t.biomeB.dispose();
+  t.surface.dispose();
 }
 
 /** Terrain-specific uniforms shared by every chunk material. */
@@ -91,6 +96,8 @@ const DEFINES = {
   // terrain's canopy tint fades in over the same span.
   TREE_FADE_START: (MAX_VEGETATION_DISTANCE * (1 - 2 * FADE_FRACTION)).toFixed(1),
   TREE_FADE_END: MAX_VEGETATION_DISTANCE.toFixed(1),
+  SURFACE_RANGE: SURFACE_RANGE.toFixed(1),
+  SURFACE_SCALE: SURFACE_SCALE.toFixed(1),
 };
 
 /** Wraps generated detail layers (see detailTextures.ts) as a mipmapped texture array. */
@@ -129,6 +136,7 @@ export interface ChunkUniforms {
   uClimate: IUniform<DataTexture>;
   uBiomeA: IUniform<DataTexture>;
   uBiomeB: IUniform<DataTexture>;
+  uSurface: IUniform<DataTexture>;
   uLod: IUniform<Vector4>;
   uEdge: IUniform<Vector4>;
 }
@@ -164,6 +172,7 @@ export class TerrainMaterials {
       uClimate: { value: tex.climate },
       uBiomeA: { value: tex.biomeA },
       uBiomeB: { value: tex.biomeB },
+      uSurface: { value: tex.surface },
       uLod: { value: new Vector4(1, 0, 5, 0) },
       uEdge: { value: new Vector4(1, 1, 1, 1) },
     };

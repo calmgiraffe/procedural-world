@@ -25,6 +25,8 @@ import { Water, WATER_LAYER } from './water/water.ts';
 import { HdrPipeline } from './render/hdrPipeline.ts';
 import { Vegetation } from './vegetation/vegetation.ts';
 import { Grass, GRASS_LAYER } from './vegetation/grass.ts';
+import { Towns } from './towns/townRenderer.ts';
+import { worldX, worldZ } from './world/geometry.ts';
 
 const DEG = Math.PI / 180;
 const MAX_SAMPLES = 4000;
@@ -56,6 +58,7 @@ export class App {
   private readonly water: Water;
   private readonly vegetation: Vegetation | null;
   private readonly grass: Grass | null;
+  private readonly towns: Towns;
   /** Linear HDR render target + tone-mapping pass (null: draw straight to the canvas). */
   private readonly hdr: HdrPipeline | null;
   private shape: TerrainShape;
@@ -143,13 +146,16 @@ export class App {
       ? new Grass(this.worldRoot, this.env.uniforms, this.vegetation.viewPos, this.terrainMaterials.terrain.uDetail)
       : null;
     this.engine.camera.layers.enable(GRASS_LAYER);
+    this.towns = new Towns(this.worldRoot, this.env.uniforms);
     this.chunks.onChunkAdded = (c) => {
       this.water.onChunkAdded(c);
+      this.towns.onChunkAdded(c);
       this.vegetation?.onChunkAdded(c);
       this.grass?.onChunkChanged(c);
     };
     this.chunks.onChunkRemoved = (c) => {
       this.water.onChunkRemoved(c);
+      this.towns.onChunkRemoved(c);
       this.vegetation?.onChunkRemoved(c);
       this.grass?.onChunkChanged(c);
     };
@@ -176,14 +182,24 @@ export class App {
    */
   private warmUpShaders(): void {
     const n = CHUNK_SAMPLES * CHUNK_SAMPLES;
-    const tex = createChunkTextures(new Float32Array(n), new Uint8Array(n * 4), new Uint8Array(n * 4), new Uint8Array(2 * BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4));
+    const tex = createChunkTextures(
+      new Float32Array(n),
+      new Uint8Array(n * 4),
+      new Uint8Array(n * 4),
+      new Uint8Array(2 * BIOME_TEX_SIZE * BIOME_TEX_SIZE * 4),
+      new Uint8Array(n * 4),
+    );
     const uniforms = this.terrainMaterials.chunkUniforms(tex);
     const stand = new ChunkMesh(this.grids.geometries[0], this.terrainMaterials.create(uniforms), 0, 0, 0);
     stand.customDepthMaterial = this.terrainMaterials.createDepth(uniforms);
     stand.castShadow = true;
     stand.receiveShadow = true;
     this.worldRoot.add(stand);
-    const vegetationStandIns = [...(this.vegetation?.warmUpObjects() ?? []), ...(this.grass?.warmUpObjects() ?? [])];
+    const vegetationStandIns = [
+      ...(this.vegetation?.warmUpObjects() ?? []),
+      ...(this.grass?.warmUpObjects() ?? []),
+      ...this.towns.warmUpObjects(),
+    ];
     for (const o of vegetationStandIns) this.worldRoot.add(o);
     const r = this.engine.renderer;
     r.setRenderTarget(this.hdr?.target ?? null);
@@ -336,6 +352,7 @@ export class App {
     this.terrainMaterials.setWireframe(on);
     this.vegetation?.setWireframe(on);
     this.grass?.setWireframe(on);
+    this.towns.setWireframe(on);
   }
 
   private setSeed(seed: number): void {
@@ -434,6 +451,27 @@ export class App {
         return findBiomeBorder(this.shape, ga, gb, this.spawn.x, this.spawn.z, minEach);
       },
       findMeadow: () => findMeadow(this.shape, this.spawn.x, this.spawn.z),
+      findTown: (kind) => {
+        const plan = this.chunks.plan;
+        const site = plan?.sites.find((s) => s.kind === kind);
+        const main = site?.streets[0];
+        if (!site) return null;
+        // On the main street, 60% of the way from its middle to one end, looking back along it.
+        const a = main ? -0.6 * main.ha : 0;
+        const sx = main ? worldX(main, a, 0) : site.x;
+        const sz = main ? worldZ(main, a, 0) : site.z;
+        const ax = main ? main.ax : site.ax;
+        const az = main ? main.az : site.az;
+        return {
+          kind: site.kind,
+          x: site.x,
+          z: site.z,
+          buildings: site.buildings.length,
+          streetX: sx,
+          streetZ: sz,
+          streetYaw: (Math.atan2(-ax, -az) * 180) / Math.PI,
+        };
+      },
       biomeWeightsAt: (x, z) => {
         const w = this.biomeWeightsAt(x, z);
         const out: Record<string, number> = {};
@@ -477,6 +515,7 @@ export class App {
           timeOfDay: this.env.time.hours,
           avgChunkMs: cs.avgGenMs,
           programs: this.engine.renderer.info.programs?.length ?? 0,
+          townMeshes: this.towns.meshCount,
         };
       },
       frameSamples: (clear) => {

@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
+- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 
@@ -433,6 +433,33 @@ _(Each step adds what was decided or changed, with the date.)_
       - one canopy per kiosk
       - every loot spot reachable from the door (2 km plans and smaller)
     - 14 deliberate breakages of the planner were each caught by the intended test.
+  - Verify passed (run by you, 2026-12-15).
+- **2026-12-15, D2: pads and building geometry** (`src/world/pads.ts`, `src/towns/`; tests in `tests/pads.test.ts`).
+  - **Plan in the browser:** a `plan` job runs `planIsland` in one chunk worker (0.2–0.4 s). The pool keeps the result and broadcasts it to every worker (`setPlan`) before the manager requests any island chunk, so start-up waits for it once. This is a single job instead of the `RegionManager` from section 1: an island is one region. The main thread keeps the copy (`ChunkManager.plan`) for the debug API and, later, collision. Node tests and the main-thread fallback compute the plan themselves.
+  - **Pads** (a chunk overlay after erosion, applied to the padded margin):
+    - Core: footprint (walls and porch) plus the 1 m apron, set exactly to the floor; structures the same; streets set to their surface (profile and the square's tilt). Where cores meet, the first in pad order wins: buildings and structures before streets, each in plan order.
+    - Skirt: weight smoothstep(1 − d/L), with L = 2 m + 2.5 × |target − ground|, at most 10 m. Overlapping skirts blend by inverse squared distance to each core, so every core edge is met exactly.
+    - Sums run in pad order, which is the same in every chunk, and a pad adds nothing where its weight is 0, so per-chunk filtering is exact.
+    - Under pads, the flow and erosion shading bytes fade out by the pad's weight. Without pads the bytes are unchanged (the erosion delta stays in double precision).
+  - **Surface mask** (new per-chunk RGBA8 at 2 m, like stage C's planned road mask): R and G are signed distances to the nearest street (or gas forecourt) and to the nearest footprint or structure, ±8 m in 1/16 m steps. B marks paved streets (all but hamlet lanes); A is free for C.
+    - Terrain shader: old asphalt with cracks and patches on paved streets, packed dirt on lanes, trampled dirt around buildings and along verges, no rock or far-canopy tint on town ground.
+    - Grass: the window copies the mask, and no blade roots within 0.75 m of a street or footprint. That margin covers the bilinear error at rectangle corners (up to a quarter of a cell).
+  - **Vegetation clearance** (in placement): trees and rocks keep 3 m from footprints and structures and 2 m from streets; bushes and reeds 0.8 m and 0.6 m.
+  - **Buildings:** each chunk's worker builds one indexed mesh for the buildings and structures whose centre lies in it: chunk-local float positions, int8 normals, sRGB bytes with the material in alpha. The main thread draws it with one shared material and a depth material for shadows, both compiled at start-up.
+    - Walls: door and window openings with reveals and glass, a plinth band, and window rules per kind. The church has windows only down its sides; the store and the kiosk have big front windows; the barn has high side windows.
+    - Inside the ground floor: plastered walls, a floor 2 cm above the pad, a ceiling and the furniture boxes. Upper floors are sealed, and every window is opaque glass (D4 breaks some).
+    - Roofs: gable, hip, flat behind a 0.6 m parapet, gambrel; the ridge runs along the longer side; eaves 0.4 m, rakes 0.3 m, with undersides and fascias. Porches have a deck, posts and a shed roof. The church has a tower and spire over its front gable, the canopy its pillars and pumps, and the water tower its legs, braces, tank and cone roof.
+    - The shader adds siding, brick, shingles, metal ribs, logs and boards. Horizontal periods divide 1024 m, for the floating origin.
+    - Town chunk: about 15k triangles; a lone building about 700.
+  - **Cost:** a town chunk generates in 80–120 ms in a worker (about 65 ms before). The infinite world doesn't change: no plan, no pads, an empty mask.
+  - **How the agreed checks are read** (seeds 12345, 777 and 31337 at 2 and 3 km; every chunk a pad reaches is generated, 192 chunks in Node worker threads):
+    - Seams: per world, the first chunk border crossed by a building and the first crossed by a street; heights, normals, climate and mask bytes match exactly. The same chunks with a margin 14 cells wider are identical, buildings and plants included.
+    - Flat: every 2 m terrain sample inside every footprint and structure. Spread 0.000 m at worst. The deepest cut or fill of the eroded ground is 2.33 m.
+    - Bounds: every sample that differs from the ground before the pads lies within 10 m (the longest skirt) of a pad's core.
+    - Plants: every placed instance stands outside every footprint, structure and street (nearest 0.66 m). Grass: every 0.4 m inside each of them, the mask decides as the grass shader does, and no blade may grow.
+    - One draw call per chunk: each building and structure is in exactly one chunk mesh, and the renderer makes one mesh per chunk (`stats().townMeshes`).
+  - **Screenshots** at 1024x576: `town-aerial` and `town-street` (presets found with the new `findTown` debug helper; `--query=island=2000`).
+  - **Tests:** 4 new, 61 in all (+17 s).
   - Verify passed (run by you, 2026-12-15).
 
 ## Context

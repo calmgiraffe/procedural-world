@@ -68,6 +68,20 @@ const MAX_PER_LAYER = (s: Layer): number => s.perChunk * s.perChunk;
 const MAX_TREES = MAX_PER_LAYER(TREE_LAYER);
 const MAX_OTHERS = MAX_PER_LAYER(TREE_LAYER) + MAX_PER_LAYER(UNDERGROWTH_LAYER) + MAX_PER_LAYER(ROCK_LAYER);
 
+/**
+ * World-space test for town ground (see world/pads.ts): true if a plant at
+ * (x, z) would stand within `built` m of a footprint or structure, or within
+ * `street` m of a street.
+ */
+export type TownBlock = (x: number, z: number, built: number, street: number) => boolean;
+
+/** Clearances from footprints and streets per layer, m: trees keep their crowns off roofs. */
+export const TOWN_CLEARANCE = {
+  tree: [3, 2],
+  undergrowth: [0.8, 0.6],
+  rock: [3, 2],
+} as const;
+
 /** Reeds grow between these heights (m): in the shallows and on low, wet ground. */
 export const REED_BAND = { low: [-0.6, -0.2], high: [0.9, 1.6] } as const;
 
@@ -142,7 +156,8 @@ function write(out: Float32Array, n: number, x: number, y: number, z: number, sc
 
 /**
  * Places the vegetation of chunk (cx, cz) from its final (eroded) heights,
- * normals/flow and climate arrays (see ChunkData) and the biome region map.
+ * normals/flow and climate arrays (see ChunkData) and the biome region map,
+ * keeping clear of town ground where `blocked` is given.
  */
 export function placeVegetation(
   seed: number,
@@ -152,6 +167,7 @@ export function placeVegetation(
   normals: Uint8Array,
   climate: Uint8Array,
   regions: BiomeRegions,
+  blocked: TownBlock | null = null,
 ): VegetationData {
   let trees = 0;
   let others = 0;
@@ -161,8 +177,9 @@ export function placeVegetation(
   const sample = (x: number, z: number): Site => sampleSite(regions, ox, oz, heights, normals, climate, x, z);
 
   // --- trees, palms, cacti and dead trees ---
+  const clear = (x: number, z: number, c: readonly [number, number]): boolean => blocked === null || !blocked(ox + x, oz + z, c[0], c[1]);
   forEachCandidate(seed, cx, cz, TREE_LAYER, (x, z) => {
-    if (chunkHeightAt(heights, x, z) < 1.2) return;
+    if (chunkHeightAt(heights, x, z) < 1.2 || !clear(x, z, TOWN_CLEARANCE.tree)) return;
     const s = sample(x, z);
     const flat = 1 - smoothstep(0.2, 0.34, s.slope);
     if (flat <= 0) return;
@@ -216,7 +233,7 @@ export function placeVegetation(
 
   // --- bushes and reeds ---
   forEachCandidate(seed, cx, cz, UNDERGROWTH_LAYER, (x, z) => {
-    if (chunkHeightAt(heights, x, z) < REED_BAND.low[0]) return;
+    if (chunkHeightAt(heights, x, z) < REED_BAND.low[0] || !clear(x, z, TOWN_CLEARANCE.undergrowth)) return;
     const s = sample(x, z);
     const ok = 1 - smoothstep(0.3, 0.46, s.slope);
     const pBush = speciesOdds(SP_BUSH, w) * ok * (s.h >= 1.0 ? 1 : 0);
@@ -238,7 +255,7 @@ export function placeVegetation(
 
   // --- rocks ---
   forEachCandidate(seed, cx, cz, ROCK_LAYER, (x, z) => {
-    if (chunkHeightAt(heights, x, z) < 0.4) return;
+    if (chunkHeightAt(heights, x, z) < 0.4 || !clear(x, z, TOWN_CLEARANCE.rock)) return;
     const s = sample(x, z);
     const steep = smoothstep(0.12, 0.45, s.slope) * (1 - smoothstep(0.7, 0.85, s.slope));
     // Every biome has some rocks; steep ground adds more.

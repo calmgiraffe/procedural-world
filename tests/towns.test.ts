@@ -20,10 +20,11 @@ import { hash3, toUnit } from '../src/core/rng.ts';
 import { TerrainShape } from '../src/terrain/heightfield.ts';
 import { type Building, PLAYER_RADIUS, WALL } from '../src/world/buildings.ts';
 import type { Rect } from '../src/world/geometry.ts';
-import { type IslandPlan, planIsland, siteCounts, townMinimum } from '../src/world/islandPlan.ts';
+import { planIsland, siteCounts, townMinimum } from '../src/world/islandPlan.ts';
 import { LOOT, LOOT_TIERS } from '../src/world/loot.ts';
 import { type Site, type Street, STREET_NODE } from '../src/world/towns.ts';
 import { assert, test } from './harness.ts';
+import { type Planned, planned } from './plans.ts';
 
 const SEEDS = [12345, 777, 31337];
 const SIZES = [2000, 3000];
@@ -46,24 +47,6 @@ const SIZE_CLASS: Record<string, [number, number]> = { town: [25, 40], village: 
 /** Towns on islands under 2 km need fewer buildings: 15 at 1 km, rising linearly to 25 at 2 km (decided 2026-12-15). */
 const TOWN_MINIMUM: Record<number, number> = { 1000: 15, 1500: 20, 2000: 25, 3000: 25 };
 
-interface Planned {
-  shape: TerrainShape;
-  plan: IslandPlan;
-}
-
-const cache = new Map<string, Planned>();
-
-function planned(seed: number, size: number): Planned {
-  const key = `${seed}/${size}`;
-  let p = cache.get(key);
-  if (!p) {
-    const shape = new TerrainShape(seed, { island: size });
-    const plan = planIsland(shape);
-    assert(plan !== null, `seed ${seed} size ${size}: a plan`);
-    cache.set(key, (p = { shape, plan }));
-  }
-  return p;
-}
 
 function* allPlans(): Generator<Planned & { seed: number; size: number }> {
   for (const size of SIZES) for (const seed of SEEDS) yield { seed, size, ...planned(seed, size) };

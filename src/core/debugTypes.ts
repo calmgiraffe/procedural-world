@@ -42,6 +42,20 @@ export interface DebugStats {
   avgChunkMs: number;
   /** Shader programs compiled so far (growth after start-up means a hitch). */
   programs: number;
+  /** Chunks drawing buildings (one mesh, one draw call each). */
+  townMeshes: number;
+}
+
+export interface TownLocation {
+  kind: string;
+  /** Site centre. */
+  x: number;
+  z: number;
+  buildings: number;
+  /** A spot on the main street, and the yaw (degrees) looking along it towards the centre. */
+  streetX: number;
+  streetZ: number;
+  streetYaw: number;
 }
 
 export interface FrameSample {
@@ -85,6 +99,8 @@ export interface WorldDebugApi {
    * spawn; `yaw` faces the wood. For eye-level checks (grass and trees).
    */
   findMeadow(): (BiomeLocation & { yaw: number }) | null;
+  /** The first site of a kind ('town', 'village', 'hamlet', 'lone') of the island plan; null before the plan is known or without one. */
+  findTown(kind: string): TownLocation | null;
   /** Biome weights (region map plus overlays) by name; they sum to 1. */
   biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;

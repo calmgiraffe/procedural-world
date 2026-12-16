@@ -8,6 +8,9 @@ uniform sampler2D uNormal;
 uniform sampler2D uClimate;
 uniform sampler2D uBiomeA;
 uniform sampler2D uBiomeB;
+// Town surface mask (world/pads.ts): signed distances to streets (r) and
+// footprints (g), paved streets (b).
+uniform sampler2D uSurface;
 uniform highp sampler2DArray uDetail;
 uniform vec4 uLod;
 uniform float uWireTint;
@@ -93,6 +96,10 @@ void main() {
   float variation = cl.a;
   float h = vWorldPos.y;
   float slope = 1.0 - N.y;
+  vec4 surf = texture2D(uSurface, vUv);
+  float streetD = surf.r * (255.0 / SURFACE_SCALE) - SURFACE_RANGE;
+  float builtD = surf.g * (255.0 / SURFACE_SCALE) - SURFACE_RANGE;
+  float paved = surf.b;
 
   // Biome weights: region biomes from the chunk's 8 m textures, overlays
   // (alpine, coast, ocean) per pixel, exactly as composeBiomeWeights.
@@ -147,6 +154,13 @@ void main() {
   float patches = 0.25 + 1.5 * smoothstep(0.45, 0.85, forestC + (macro - 0.5) * 0.3);
   float grassW = pGrass.a;
   float dirtW = 0.02 + pDirt.a * patches + smoothstep(0.35, 0.8, flow) * 0.7 + smoothstep(0.1, 0.5, erosion) * 0.9;
+  // Town ground: trampled dirt around buildings and along street verges.
+  float edgeN = (macro - 0.5) * 2.0 + (tDirt.a - 0.5) * 1.6;
+  float yard = (1.0 - smoothstep(0.4, 3.0, builtD + edgeN)) + 0.6 * (1.0 - smoothstep(0.0, 1.6, streetD + edgeN * 0.6));
+  yard = clamp(yard, 0.0, 1.0);
+  float street = 1.0 - smoothstep(-0.3, 0.1, streetD + (tDirt.a - 0.5) * 0.5);
+  dirtW += yard * 1.4;
+  grassW *= 1.0 - 0.85 * yard;
   float sandW = pSand.a;
   float snowW = snowLine * (1.0 - smoothstep(0.45, 0.62, slope));
   // Snow line breakup.
@@ -177,6 +191,7 @@ void main() {
   float rockW = smoothstep(rockSlope - 0.07, rockSlope + 0.07, slope);
   rockW = max(rockW, smoothstep(-0.25, -0.7, erosion) * 0.6);
   rockW *= 1.0 - wO.z * 0.8;
+  rockW *= 1.0 - max(street, yard);
 
   vec3 albedo = groundAlb;
   vec3 Nf = groundN;
@@ -232,12 +247,28 @@ void main() {
   float marshWet = marshW * (1.0 - smoothstep(0.35, 1.1, h));
   albedo *= mix(1.0, 0.55, marshWet);
 
+  // --- streets ---
+  // Old asphalt (cracked and patched) on paved streets; packed dirt on lanes.
+  if (street > 0.001) {
+    vec4 tA = detailW > 0.0 ? mix(FLAT, texture(uDetail, vec3(wp.xz / 4.0, L_ROCK)), detailW) : FLAT;
+    float patchN = texture(uDetail, vec3(wp.xz / 32.0 + 0.21, L_DIRT)).a;
+    vec3 asphalt = vec3(0.082, 0.08, 0.077) * (0.78 + 0.45 * tA.b) * mix(1.0, 1.25, smoothstep(0.55, 0.75, patchN));
+    asphalt *= mix(1.0, 0.55, (1.0 - smoothstep(0.12, 0.2, tA.a)) * near);
+    vec3 lane = dirtCol * 0.9 * mix(1.0, tDirt.b * 2.0, near);
+    vec3 streetCol = mix(lane, asphalt, paved);
+    albedo = mix(albedo, streetCol, street);
+    Nf = normalize(mix(Nf, normalize(vec3(N.x + (tA.r - 0.5) * 0.2 * near, N.y, N.z + (tA.g - 0.5) * 0.2 * near)), street));
+    cavity = mix(cavity, 0.6 + 0.4 * tA.a, street);
+  }
+
   // --- woodland ---
   // Tree cover per biome (BIOME_MATERIALS.canopyDensity). Under trees the
   // floor is shaded; past the trees' draw distance the canopy itself takes
   // over, with its colour and self-shadowing.
   float clearing = 0.45 + 0.55 * smoothstep(0.2, 0.65, variation);
-  float treeOdds = pCanopy.a * clearing
+  // No trees on town ground (vegetation/placement.ts keeps the same clearances).
+  float townOpen = smoothstep(2.0, 4.0, min(builtD, streetD + 1.0));
+  float treeOdds = pCanopy.a * clearing * townOpen
                  * (1.0 - smoothstep(0.2, 0.34, slope)) * (1.0 - smoothstep(0.45, 0.8, flow)) * step(1.8, h);
   float canopy = clamp(treeOdds * 1.1, 0.0, 1.0);
   float canopyFar = canopy * smoothstep(TREE_FADE_START, TREE_FADE_END, dist);

@@ -16,6 +16,8 @@ uniform sampler2D uGrassNormal;
 uniform sampler2D uGrassClimate;
 uniform sampler2D uGrassBiomeA;
 uniform sampler2D uGrassBiomeB;
+// Town surface mask (world/pads.ts): r, g = signed distances to streets and footprints.
+uniform sampler2D uGrassSurface;
 uniform highp sampler2DArray uDetail;
 uniform vec3 uViewPos;
 uniform float uTime;
@@ -74,6 +76,20 @@ float windowHeight(vec2 p) {
   return h00 + (h10 - h00) * f.x + (h11 - h10) * f.y;
 }
 
+// Bilinear distances to the nearest street (x) and footprint (y) at a
+// mesh-local position, in m (as grassAllowed in world/pads.ts).
+vec2 windowTown(vec2 p) {
+  vec2 u = p / CELL_SIZE_F;
+  ivec2 c = ivec2(floor(u));
+  vec2 f = u - vec2(c);
+  vec2 s00 = texelFetch(uGrassSurface, c, 0).rg;
+  vec2 s10 = texelFetch(uGrassSurface, c + ivec2(1, 0), 0).rg;
+  vec2 s01 = texelFetch(uGrassSurface, c + ivec2(0, 1), 0).rg;
+  vec2 s11 = texelFetch(uGrassSurface, c + ivec2(1, 1), 0).rg;
+  vec2 s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+  return s * (255.0 / SURFACE_SCALE) - SURFACE_RANGE;
+}
+
 void main() {
   int gi = gl_InstanceID % uGridN;
   int gj = gl_InstanceID / uGridN;
@@ -116,6 +132,9 @@ void main() {
                 * (1.0 - smoothstep(0.26, 0.38, slope))
                 * (1.0 - smoothstep(0.35, 0.7, flow))
                 * step(0.2, h);
+  // None on streets or footprints.
+  vec2 town = windowTown(local);
+  density *= step(GRASS_CLEARANCE, min(town.x, town.y));
   density *= mix(1.0, uThin.z, smoothstep(uThin.x, uThin.y, d));
   if (r1.z >= density) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);

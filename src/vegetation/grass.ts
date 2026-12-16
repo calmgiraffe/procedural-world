@@ -33,6 +33,7 @@ import { biomeGlsl } from '../biomes/biomes.ts';
 import { Environment } from '../sky/environment.ts';
 import type { WorldUniforms } from '../sky/worldUniforms.ts';
 import { TEMP_MAX, TEMP_MIN } from '../terrain/heightfield.ts';
+import { GRASS_CLEARANCE, SURFACE_RANGE, SURFACE_SCALE } from '../world/pads.ts';
 import type { TerrainChunk } from '../terrain/terrainChunk.ts';
 import vertGlsl from './shaders/grass.vert.glsl?raw';
 import fragGlsl from './shaders/grass.frag.glsl?raw';
@@ -99,11 +100,14 @@ export class Grass {
   /** Region biome weights 0-3 and 4-7 (as ChunkData.biome), bilinear from the chunks' 8 m texels. */
   private readonly biomeA = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
   private readonly biomeB = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
+  /** Town surface mask (see ChunkData.surface): no blades on streets or footprints. */
+  private readonly surface = new Uint8Array(WINDOW_SAMPLES * WINDOW_SAMPLES * 4);
   private readonly heightTex: DataTexture;
   private readonly normalTex: DataTexture;
   private readonly climateTex: DataTexture;
   private readonly biomeATex: DataTexture;
   private readonly biomeBTex: DataTexture;
+  private readonly surfaceTex: DataTexture;
   private readonly rings: Ring[] = [];
   /** World x/z of the window centre (NaN: not filled yet). */
   private centreX = Number.NaN;
@@ -119,7 +123,9 @@ export class Grass {
     this.climateTex = new DataTexture(this.climate, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
     this.biomeATex = new DataTexture(this.biomeA, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
     this.biomeBTex = new DataTexture(this.biomeB, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
-    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex]) {
+    this.surface.fill(255);
+    this.surfaceTex = new DataTexture(this.surface, WINDOW_SAMPLES, WINDOW_SAMPLES, RGBAFormat, UnsignedByteType);
+    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex, this.surfaceTex]) {
       t.minFilter = NearestFilter;
       t.magFilter = NearestFilter;
       t.generateMipmaps = false;
@@ -132,6 +138,7 @@ export class Grass {
       uGrassClimate: { value: this.climateTex },
       uGrassBiomeA: { value: this.biomeATex },
       uGrassBiomeB: { value: this.biomeBTex },
+      uGrassSurface: { value: this.surfaceTex },
       uDetail: detail,
       uViewPos: { value: viewPos },
       uWind: { value: new Vector2(0.8, 0.6) },
@@ -143,7 +150,14 @@ export class Grass {
       const material = new ShaderMaterial({
         vertexShader: `${biomeGlsl()}\n${vertGlsl}`,
         fragmentShader: `#include <common>\n#include <packing>\n#include <shadowmap_pars_fragment>\n${Environment.glsl}\n${fragGlsl}`,
-        defines: { CELL_SIZE_F: CELL_SIZE.toFixed(1), TEMP_MIN: TEMP_MIN.toFixed(1), TEMP_MAX: TEMP_MAX.toFixed(1) },
+        defines: {
+          CELL_SIZE_F: CELL_SIZE.toFixed(1),
+          TEMP_MIN: TEMP_MIN.toFixed(1),
+          TEMP_MAX: TEMP_MAX.toFixed(1),
+          SURFACE_RANGE: SURFACE_RANGE.toFixed(1),
+          SURFACE_SCALE: SURFACE_SCALE.toFixed(1),
+          GRASS_CLEARANCE: GRASS_CLEARANCE.toFixed(2),
+        },
         lights: true,
         side: DoubleSide,
         uniforms: {
@@ -227,6 +241,7 @@ export class Grass {
         const k = j * W + i;
         if (!chunk) {
           this.heights[k] = NO_GROUND;
+          this.surface.fill(255, k * 4, k * 4 + 4);
           continue;
         }
         const si = Math.round((x - chunk.originX) / CELL_SIZE);
@@ -237,6 +252,7 @@ export class Grass {
         for (let c = 0; c < 4; c++) {
           this.normals[k * 4 + c] = d.normals[sk * 4 + c];
           this.climate[k * 4 + c] = d.climate[sk * 4 + c];
+          this.surface[k * 4 + c] = d.surface[sk * 4 + c];
         }
         // Bilinear between the 8 m biome texels, as the terrain's filtered lookup.
         const bu = (si * CELL_SIZE) / BIOME_TEX_SPACING;
@@ -261,7 +277,7 @@ export class Grass {
         }
       }
     }
-    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex]) t.needsUpdate = true;
+    for (const t of [this.heightTex, this.normalTex, this.climateTex, this.biomeATex, this.biomeBTex, this.surfaceTex]) t.needsUpdate = true;
     for (const r of this.rings) {
       r.mesh.position.set(x0, 0, z0);
       r.mesh.updateMatrix();

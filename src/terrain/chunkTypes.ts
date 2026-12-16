@@ -3,6 +3,7 @@
  * in the transfer list, so ownership moves to the main thread with no copy.
  */
 import type { VegetationData } from '../vegetation/placement.ts';
+import { type TownMeshData, townMeshTransferables } from '../towns/buildingMesh.ts';
 
 export interface ChunkData {
   cx: number;
@@ -29,16 +30,26 @@ export interface ChunkData {
    * coast and alpine overlays are computed per pixel in the shader.
    */
   biome: Uint8Array;
+  /**
+   * CHUNK_SAMPLES^2 x RGBA8, the town surface mask (see world/pads.ts):
+   *  R = signed distance to the nearest street, G = to the nearest footprint
+   *  or structure, B = paved street, A = reserved. 255, 255, 0, 0 away from towns.
+   */
+  surface: Uint8Array;
   minHeight: number;
   maxHeight: number;
   /** Placed plants and rocks (see vegetation/placement.ts). */
   vegetation: VegetationData;
+  /** Buildings and structures owned by this chunk, as one mesh (null: none). */
+  town: TownMeshData | null;
   /** Generation time in the worker, ms. */
   genMs: number;
 }
 
 export function chunkTransferables(d: ChunkData): ArrayBuffer[] {
-  return [d.heights.buffer, d.normals.buffer, d.climate.buffer, d.biome.buffer, d.vegetation.instances.buffer] as ArrayBuffer[];
+  const out = [d.heights.buffer, d.normals.buffer, d.climate.buffer, d.biome.buffer, d.surface.buffer, d.vegetation.instances.buffer] as ArrayBuffer[];
+  if (d.town) out.push(...townMeshTransferables(d.town));
+  return out;
 }
 
 /** Packs signed normal components / erosion deltas into bytes. */

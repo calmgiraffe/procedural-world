@@ -1,15 +1,19 @@
 import type { ChunkData } from './chunkTypes.ts';
 import type { ChunkSource } from './chunkSource.ts';
 import type { WorkerRequest, WorkerResponse } from './workerProtocol.ts';
+import type { IslandPlan } from '../world/islandPlan.ts';
 
 interface Slot {
   worker: Worker;
   busy: number;
 }
 
+/** Requests that are jobs (answered by one worker). */
+type JobRequest = Exclude<WorkerRequest, { type: 'setPlan' }>;
+
 interface Job {
   slot: Slot;
-  req: WorkerRequest;
+  req: JobRequest;
   attempts: number;
 }
 
@@ -30,6 +34,9 @@ export class WorkerChunkSource implements ChunkSource {
   private readonly jobs = new Map<number, Job>();
   private nextJob = 1;
   private failures = 0;
+  /** Island plans by `seed/island` (null: the planner found none); requested ones are pending. */
+  private readonly plans = new Map<string, IslandPlan | null>();
+  private readonly planRequested = new Set<string>();
 
   constructor(count = defaultWorkerCount()) {
     for (let i = 0; i < count; i++) {
@@ -62,7 +69,17 @@ export class WorkerChunkSource implements ChunkSource {
     this.send({ type: 'chunk', jobId: this.nextJob++, seed, cx, cz, erosion, island }, 1);
   }
 
-  private send(req: WorkerRequest, attempts: number): void {
+  plan(seed: number, island: number): IslandPlan | null | undefined {
+    const key = `${seed}/${island}`;
+    if (this.plans.has(key)) return this.plans.get(key) ?? null;
+    if (!this.planRequested.has(key)) {
+      this.planRequested.add(key);
+      this.send({ type: 'plan', jobId: this.nextJob++, seed, island }, 1);
+    }
+    return undefined;
+  }
+
+  private send(req: JobRequest, attempts: number): void {
     let slot = this.slots[0];
     for (const s of this.slots) if (s.busy < slot.busy) slot = s;
     slot.busy++;
@@ -75,13 +92,36 @@ export class WorkerChunkSource implements ChunkSource {
     if (!job) return;
     job.slot.busy--;
     this.jobs.delete(msg.jobId);
+    const req = job.req;
     if (msg.type === 'chunk') {
       this.done.push(msg.data);
       return;
     }
-    console.error(`chunk job ${msg.jobId} (${job.req.cx}, ${job.req.cz}) failed: ${msg.message}`);
-    // Retry elsewhere; the manager still counts the chunk as pending.
-    if (job.attempts < 3) this.send({ ...job.req, jobId: this.nextJob++ }, job.attempts + 1);
+    if (msg.type === 'plan' && req.type === 'plan') {
+      this.setPlan(req.seed, req.island, msg.plan);
+      console.info(`island plan (seed ${req.seed}, ${req.island} m): ${msg.plan?.sites.length ?? 0} sites in ${msg.ms.toFixed(0)} ms`);
+      return;
+    }
+    if (msg.type !== 'error') return;
+    const what = req.type === 'chunk' ? `chunk job ${msg.jobId} (${req.cx}, ${req.cz})` : `plan job ${msg.jobId}`;
+    console.error(`${what} failed: ${msg.message}`);
+    // Retry elsewhere; the manager still counts the chunk (or the plan) as pending.
+    if (job.attempts < 3) this.send({ ...req, jobId: this.nextJob++ }, job.attempts + 1);
+    else if (req.type === 'plan') this.setPlan(req.seed, req.island, null);
+  }
+
+  /** Keeps the plan and broadcasts it: every worker receives it before any later chunk request. */
+  private setPlan(seed: number, island: number, plan: IslandPlan | null): void {
+    // Only the last two worlds are kept (seed changes).
+    while (this.plans.size >= 2) {
+      const first = this.plans.keys().next().value;
+      if (first === undefined) break;
+      this.plans.delete(first);
+      this.planRequested.delete(first);
+    }
+    this.plans.set(`${seed}/${island}`, plan);
+    const msg: WorkerRequest = { type: 'setPlan', seed, island, plan };
+    for (const s of this.slots) s.worker.postMessage(msg);
   }
 
   poll(out: ChunkData[]): void {
@@ -94,5 +134,7 @@ export class WorkerChunkSource implements ChunkSource {
     this.slots.length = 0;
     this.jobs.clear();
     this.done.length = 0;
+    this.plans.clear();
+    this.planRequested.clear();
   }
 }

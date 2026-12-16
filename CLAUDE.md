@@ -32,15 +32,15 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - Anything that changes terrain after erosion (planned rivers, roads, town pads) must be a deterministic per-sample function of world position.
   - It must also be applied to the padded margin.
   - The seam tests in `tests/terrain.test.ts` enforce this.
-- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `terrain/island.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/`, `sky/biomeAtmosphere.ts`, `vegetation/{placement,species,models}.ts` and `world/`. They run in workers and in Node tests.
+- **Pure modules stay three-free:** `config.ts`, `noise/`, `terrain/heightfield.ts`, `terrain/island.ts`, `erosion.ts`, `chunkGen.ts`, `sampling.ts`, `biomes/`, `sky/biomeAtmosphere.ts`, `vegetation/{placement,species,models}.ts`, `world/` and `towns/buildingMesh.ts`. They run in workers and in Node tests.
 - **Floating origin:** render space is world minus an origin that is a multiple of 1024 m; y is never shifted. Textures tile at sizes that divide 1024 m.
 - **Performance:** 60 FPS at 1440p on an M-series Mac. No per-frame allocations in hot paths. Every shader program is compiled at start-up (`App.warmUpShaders`); the perf gate fails if a program compiles mid-game.
 
 ## Code map
 - `src/app.ts`: wires the systems together, frame loop, debug API (`installDebugApi`)
 - `src/terrain/`:
-  - heightfield (`TerrainShape`), `island` (island mask, coastal relief and size toggle), erosion, `chunkGen` (worker-side generation)
-  - `workerPool` / `chunk.worker`, `chunkManager` (loading, LOD, upload budget)
+  - heightfield (`TerrainShape`), `island` (island mask, coastal relief and size toggle), erosion, `chunkGen` (worker-side generation: erosion, then pads)
+  - `workerPool` / `chunk.worker` (also computes the island plan once and broadcasts it), `chunkManager` (loading, LOD, upload budget; island chunks wait for the plan)
   - `lodGrids` + `shaders/displace.glsl`, `terrainMaterial` + `shaders/terrain.frag.glsl`
 - `src/biomes/`:
   - `regions.ts`: the region map (temperature poles, Voronoi cells, Whittaker table, blending)
@@ -50,12 +50,14 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - placement (runs in workers), species (with odds per biome), models
   - `vegetation.ts`: instanced drawing; the simplified and distant models are read from a texture by vertex index
   - `grass.ts`
-- `src/world/` (island plan, pure; D1 is data only):
+- `src/world/` (island plan, pure):
   - `islandPlan.ts`: `planIsland(shape)` scores sites on a 16 m grid and places towns, villages, hamlets and lone buildings in turn
   - `towns.ts`: layouts (streets with height profiles, the square, lots, pads), `SiteGround` (2 m Layer 0 heights plus validity)
   - `buildings.ts`: building kinds, doors, furniture, loot spots, floor flood fill
   - `loot.ts`: spawn chance and tier odds per site kind
   - `geometry.ts`: oriented rectangles
+  - `pads.ts`: the post-erosion pad overlay (flat footprints, street surfaces, skirts) and the per-chunk surface mask (distances to streets and footprints) that the terrain and grass shaders read
+- `src/towns/`: `buildingMesh.ts` (pure; workers merge each chunk's buildings and structures into one mesh), `townRenderer.ts` (one mesh and draw call per chunk) and `shaders/building.*.glsl`
 - `src/water/`: sea-level plane, depth atlas, planar reflection
 - `src/sky/`: atmosphere lookup table, sun and moon, shadows, fog uniforms (`shaders/world.glsl`), biome fog easing (`biomeAtmosphere.ts`)
 - `src/render/hdrPipeline.ts`: half-float MSAA target and tone mapping

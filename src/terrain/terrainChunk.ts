@@ -43,7 +43,7 @@ export class TerrainChunk {
     this.cz = data.cz;
     this.key = key;
     this.data = data;
-    this.textures = createChunkTextures(data.heights, data.normals, data.climate, data.biome);
+    this.textures = createChunkTextures(data.heights, data.normals, data.climate, data.biome, data.surface);
     this.uniforms = materials.chunkUniforms(this.textures);
     this.material = materials.create(this.uniforms);
     this.depthMaterial = materials.createDepth(this.uniforms);

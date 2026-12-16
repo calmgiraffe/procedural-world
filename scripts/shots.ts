@@ -38,6 +38,11 @@ interface Preset {
    * (names joined by '|') each with weight >= minEach, or `a` alone.
    */
   border?: { a: string; b: string | null; minEach?: number };
+  /**
+   * ...or a site of the island plan (`findTown`, island mode): its centre,
+   * or (`street`) a spot on its main street looking along it.
+   */
+  town?: { kind: string; street?: boolean };
   /** Camera height above the ground (or absolute `y`). */
   aboveGround?: number;
   y?: number;
@@ -91,6 +96,9 @@ const PRESETS: Preset[] = [
   // Island mode (run with --query=island=2000): the whole island from above, and a low pass along its coast.
   { name: 'island-aerial', fromSpawn: true, aboveGround: 1500, yaw: 0, pitch: -50, back: 1250, time: 11 },
   { name: 'island-low', fromSpawn: true, aboveGround: 350, yaw: 135, pitch: -14, back: 900, time: 15.5 },
+  // Stage D (run with --query=island=2000): the large town from the air and at street level.
+  { name: 'town-aerial', town: { kind: 'town' }, aboveGround: 75, yaw: 35, pitch: -24, back: 150, time: 10.5 },
+  { name: 'town-street', town: { kind: 'town', street: true }, aboveGround: 1.7, yaw: 0, pitch: -2, time: 15.5 },
   { name: 'walk-taiga', border: { a: 'taiga', b: null, minEach: 0.95 }, yaw: 120, pitch: 0, time: 11, mode: 'walk' },
 ];
 
@@ -160,6 +168,26 @@ async function main(): Promise<void> {
         x = loc.x;
         z = loc.z;
         if (preset.yaw === 'uphill') yaw = loc.uphillYaw ?? 0;
+      }
+      if (preset.town) {
+        // The plan arrives from a worker shortly after start-up.
+        const kind = preset.town.kind;
+        const handle = await page
+          .waitForFunction((k) => window.__world?.findTown(k) ?? null, kind, { timeout: 30_000 })
+          .catch(() => null);
+        const loc = handle ? await withWorld(page, (api, k) => api.findTown(k), kind) : null;
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no ${kind} (island mode only)`);
+          continue;
+        }
+        if (preset.town.street) {
+          x = loc.streetX;
+          z = loc.streetZ;
+          yaw = loc.streetYaw + yaw;
+        } else {
+          x = loc.x;
+          z = loc.z;
+        }
       }
       if (preset.back) {
         const rad = (yaw * Math.PI) / 180;
