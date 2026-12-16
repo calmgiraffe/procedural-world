@@ -25,6 +25,19 @@ const SNAP_DOWN = 0.25;
 /** Velocity lost per second while sliding down ground too steep to stand on. */
 const SLIDE_FRICTION = 1.5;
 const PLAYER_RADIUS = 0.35;
+
+/** Near plane while flying, m. */
+export const FLY_NEAR = 0.3;
+
+/**
+ * Near plane while walking: small enough that its corners stay inside the
+ * player's collision radius (with a margin), so leaning into a wall never
+ * cuts the view through it.
+ */
+export function walkNearPlane(fovDeg: number, aspect: number): number {
+  const t = Math.tan((fovDeg * Math.PI) / 360);
+  return Math.min(FLY_NEAR, (0.85 * PLAYER_RADIUS) / Math.sqrt(1 + t * t * (1 + aspect * aspect)));
+}
 /** Height of the body from the feet, for boxes with a height range, m. */
 const BODY_HEIGHT = 1.8;
 /** Water deeper than this at the player's position means swimming. */

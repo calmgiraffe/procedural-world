@@ -13,8 +13,8 @@ varying float vMat;
 varying vec4 vInfo;
 varying float vSeed;
 
-void writeColor(vec3 c) {
-  gl_FragColor = vec4(c, 1.0);
+void writeColor(vec3 c, float alpha) {
+  gl_FragColor = vec4(c, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -118,5 +118,14 @@ void main() {
     float refl = glass ? mix(0.08, 0.7, fres) : 0.04 + 0.2 * fres;
     color = mix(color, hemiAmbient(R) * (interior ? 0.3 : 1.0), refl * gloss) + uLightColor * spec * shadow * gloss * (glass ? 0.7 : 0.15);
   }
-  writeColor(applyFog(color, vWorldPos, dist));
+  float alpha = 1.0;
+  #ifdef GLASS_PASS
+    // See-through glass: a faint tint, more mirror-like at grazing angles;
+    // curtained panes stay mostly opaque.
+    float fresA = pow(1.0 - abs(dot(N, V)), 5.0);
+    float rA = hash11(vInfo.z * 0.0173 + 1.7);
+    alpha = rA > 0.78 ? 0.85 : mix(0.22, 0.38, smoothstep(0.4, 0.78, rA));
+    alpha = mix(alpha, 1.0, fresA * 0.7);
+  #endif
+  writeColor(applyFog(color, vWorldPos, dist), alpha);
 }

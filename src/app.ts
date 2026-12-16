@@ -5,7 +5,7 @@ import { Input } from './core/input.ts';
 import { randomSeed, writeSeedToUrl, type WorldParams } from './core/params.ts';
 import type { CameraPose, FrameSample, PlayerMode, WorldDebugApi } from './core/debugTypes.ts';
 import { PlayerController } from './player/playerController.ts';
-import { EYE_HEIGHT, type WalkWorld } from './player/walkController.ts';
+import { EYE_HEIGHT, FLY_NEAR, walkNearPlane, type WalkWorld } from './player/walkController.ts';
 import { Hud } from './ui/hud.ts';
 import { Overlay } from './ui/overlay.ts';
 import { ChunkManager, type ViewState } from './terrain/chunkManager.ts';
@@ -256,6 +256,11 @@ export class App {
 
     this.handleKeys();
     this.player.update(dt, this.input, this.walkWorld);
+    const near = this.player.mode === 'walk' ? walkNearPlane(this.engine.camera.fov, this.engine.camera.aspect) : FLY_NEAR;
+    if (this.engine.camera.near !== near) {
+      this.engine.camera.near = near;
+      this.engine.camera.updateProjectionMatrix();
+    }
 
     const pp = this.player.position;
     const v = this.view;

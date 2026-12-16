@@ -58,7 +58,9 @@ export interface TownMeshData {
   colors: Uint8Array;
   /** See INFO_*, 4 per vertex. */
   info: Uint16Array;
+  /** Opaque triangles first, then from `glassStart` the see-through (ground-floor) glass. */
   indices: Uint32Array;
+  glassStart: number;
   minY: number;
   maxY: number;
   /** Buildings and structures in the mesh. */
@@ -80,6 +82,7 @@ class MeshBuilder {
   private readonly col: number[] = [];
   private readonly inf: number[] = [];
   private readonly idx: number[] = [];
+  private readonly glassIdx: number[] = [];
   private vcount = 0;
   minY = Infinity;
   maxY = -Infinity;
@@ -97,6 +100,8 @@ class MeshBuilder {
   edge: { ta: number; tb: number; lo: number; hi: number } | null = null;
   /** While drawing a glass pane: its random value (0..65534). */
   tag: number | null = null;
+  /** While drawing see-through glass: its triangles go to the transparent range. */
+  seeThrough = false;
 
   constructor(ox: number, oz: number) {
     this.ox = ox;
@@ -165,9 +170,10 @@ class MeshBuilder {
       if (y > this.maxY) this.maxY = y;
     }
     this.vcount += m;
+    const idx = this.seeThrough ? this.glassIdx : this.idx;
     for (let k = 1; k < m - 1; k++) {
-      if (flip) this.idx.push(base, base + k + 1, base + k);
-      else this.idx.push(base, base + k, base + k + 1);
+      if (flip) idx.push(base, base + k + 1, base + k);
+      else idx.push(base, base + k, base + k + 1);
     }
   }
 
@@ -195,7 +201,8 @@ class MeshBuilder {
       normals: new Int8Array(this.nrm),
       colors: new Uint8Array(this.col),
       info: new Uint16Array(this.inf),
-      indices: new Uint32Array(this.idx),
+      indices: new Uint32Array(this.idx.concat(this.glassIdx)),
+      glassStart: this.idx.length,
       minY: this.minY,
       maxY: this.maxY,
       count,
@@ -456,9 +463,13 @@ function reveal(m: MeshBuilder, s: Side, h: Opening, trim: Color, seedBits: numb
   // Glass, with a random value per pane for the shader.
   const g = WALL / 2;
   m.tag = mix32(seedBits, Math.round(h.u0 * 100) * 7919 + Math.round(h.y0 * 100)) % INFO_NONE;
+  // Ground-floor panes are see-through (there is a room behind them); upper
+  // floors are sealed, so their glass stays opaque.
+  m.seeThrough = h.ground;
   m.quad(at(h.u0, g, h.y0), at(h.u1, g, h.y0), at(h.u1, g, h.y1), at(h.u0, g, h.y1), n, GLASS, MAT_GLASS);
   if (h.ground) m.quad(at(h.u0, g, h.y0), at(h.u1, g, h.y0), at(h.u1, g, h.y1), at(h.u0, g, h.y1), [-s.na, -s.nb, 0], GLASS, MAT_GLASS | MAT_INTERIOR);
   m.tag = null;
+  m.seeThrough = false;
   // Glazing bars, just outside the glass.
   const gb = g - 0.015;
   for (let k = 1; k < h.cols; k++) {

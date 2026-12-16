@@ -978,3 +978,8 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
   - **Tests (kept light, at your request):** road tests are off while you redo town and road generation (`tests/run.ts`; the walktest's road walk is removed too). New: `tests/collision.test.ts` (1 test, about 1 s) and four walktest checks on the 2 km island's first house. Debug API: `buildingProbe(kind, nth)` and `boxes(x, z, range)`.
   - `npm run build`, `npm test` (66) and `npm run walktest` pass.
   - Commit `1b03610` (from the parallel session) already held this step's `buildingMesh.ts` edit without `world/openings.ts`, so it doesn't build on its own; the D3 commit completes it.
+
+- **2026-12-16, see-through windows and no seeing through walls** (you asked for this).
+  - Ground-floor glass is now drawn as a second, transparent draw per chunk over the same buffers (`TownMeshData.glassStart` splits the index buffer; `GLASS_PASS` in `building.frag.glsl`). Alpha is about 0.22–0.38, rising towards 1 at grazing angles; curtained panes are 0.85. It casts no shadow, so sun falls into rooms. Upper-floor glass stays opaque, because those floors have nothing behind them.
+  - While walking, the near plane comes from `walkNearPlane(fov, aspect)` (about 0.19 m at 16:9) so its corners stay inside the 0.35 m collision radius; flying keeps 0.3 m. It costs about half the distant depth precision while walking.
+  - `npm run verify` passes.
