@@ -130,8 +130,17 @@ Everything below is **my draft**; we finalise each block together before its sta
 ### Later: the battle-royale game (not yet staged)
 Discussed on 2026-12-15. Each becomes a stage with agreed checks before it starts:
 - **Multiplayer:** a Node server, player presence and avatars. Clients share only the seed and island size; the server runs the same pure modules to check positions.
-- **Match loop:** lobby, the drop (using the fly controller), the shrinking zone, last player standing.
-- **Loot and combat:** items spawned at the loot spots from stage D, weapons, server-decided hits.
+- **Match loop:**
+  - lobby
+  - a seeded flight path per match, sometimes far from the large town
+  - the drop (using the fly controller)
+  - the shrinking zone, which need not include the large town
+  - supply drops with top-tier loot near the circle during the match
+  - last player standing
+- **Loot and combat:**
+  - items spawned at stage D's loot spots, using each site kind's amount and tier odds, rolled from the match seed
+  - weapons with a small gap between tiers
+  - server-decided hits
 
 Suggested priority after D: F (sound) first, then B (rivers), with C (roads) and E (landmarks) optional.
 
@@ -488,13 +497,19 @@ Files that change:
 
   | Kind | Count (2 km island) | Loot | Role |
   |---|---|---|---|
-  | Large town | 1 | best | hot drop: high risk, high reward |
-  | Villages and hamlets | 3–5 | medium | the main spread of drops |
-  | Lone buildings (farmhouse, barn, cabin) | 10–20 | small, each | gear for players who avoid towns; makes the land between towns worth crossing |
-  | Landmarks (stage E, later) | a few | high, exposed or hard to reach | — |
-  | Ground spawns (crates, crash sites) | later loot stage | small | so remote areas aren't empty |
+  | Kind | Count (2 km island) | Loot amount | Top-tier odds | Role |
+  |---|---|---|---|---|
+  | Large town | 1 | most, spread over every building | best | the most fights; landing first wins one house, not the town |
+  | Villages and hamlets | 3–5 | medium | medium | the main spread of drops |
+  | Lone buildings (farmhouse, barn, cabin) | 10–20 | small, each | low but not zero | gear for players who avoid towns; makes the land between towns worth crossing |
+  | Landmarks (stage E, later) | a few | medium | high, exposed or hard to reach | |
+  | Ground spawns (crates, crash sites) | later loot stage | small | low | so remote areas aren't empty |
 
   Counts scale with island area (`?island=N`). The ratios stay the same.
+  - **"Best" means more, not exclusive** (decided 2026-12-15, so the large town isn't just a race to get there first). Each site kind sets how much loot spawns and its odds per tier. Every site can roll top tier; the large town only has better odds.
+  - Loot is rolled per match from the match seed, so the good items aren't in the same house every time.
+  - Late loot comes to the players: supply drops and the seeded flight path belong to the match-loop stage (see below).
+  - The gap between tiers should stay small enough that a basic weapon can still win a fight. That is tuned in the combat stage.
 - **Island plan:** one pure plan per (seed, island size), computed once in a worker from Layer 0 and broadcast. It is the same Layer 1 idea as the region plan, with the island as its single region.
 - **Sites:**
   - Ground must be flat: under 6% slope across the footprint.
