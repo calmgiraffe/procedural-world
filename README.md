@@ -262,7 +262,8 @@ Walls block walking, and decay and props come in later steps (docs/PLAN.md, stag
 - **Buildings** (`src/towns/buildingMesh.ts`, drawn by `townRenderer.ts`): the workers assemble each chunk's buildings into one mesh, one draw call per chunk.
   - Walls have door and window openings with reveals, and glass set into the wall. The ground floor has a floor, a ceiling, plastered walls and its furniture.
   - Roofs are gable, hip, flat behind a parapet, or gambrel, with overhangs. There are porches with posts and a shed roof, the church's tower and spire, the gas station's canopy and pumps, and the water tower.
-  - Colours come from each building's seeded variant. The shader adds siding, brick, shingles, metal ribs, logs and boards.
+  - Windows have frames, sills and glazing bars, and some houses have shutters. Doors stand open, and there are steps, corner boards, bands between floors, chimneys, and shop fronts with a cornice, a lettered sign and sometimes an awning.
+  - Colours come from each building's seeded variant, sun-faded. The shader adds siding, brick, shingles, metal ribs, logs and boards, and weathers each building: grime rising from the ground, streaks, dark corners, moss and rust on roofs, and glass that varies per pane.
 
 ## Project layout
 

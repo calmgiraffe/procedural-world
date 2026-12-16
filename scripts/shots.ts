@@ -43,6 +43,8 @@ interface Preset {
    * or (`street`) a spot on its main street looking along it.
    */
   town?: { kind: string; street?: boolean };
+  /** ...or in front of the `nth` building of a kind (`findBuilding`), looking at it (yaw is added). */
+  building?: { kind: string; nth?: number };
   /** Camera height above the ground (or absolute `y`). */
   aboveGround?: number;
   y?: number;
@@ -99,6 +101,9 @@ const PRESETS: Preset[] = [
   // Stage D (run with --query=island=2000): the large town from the air and at street level.
   { name: 'town-aerial', town: { kind: 'town' }, aboveGround: 75, yaw: 35, pitch: -24, back: 150, time: 10.5 },
   { name: 'town-street', town: { kind: 'town', street: true }, aboveGround: 1.7, yaw: 0, pitch: -2, time: 15.5 },
+  { name: 'house-close', building: { kind: 'house', nth: 1 }, aboveGround: 2.2, yaw: 18, pitch: 6, back: 14, time: 15.5 },
+  { name: 'shop-close', building: { kind: 'shop' }, aboveGround: 1.8, yaw: -20, pitch: 8, back: 12, time: 10.5 },
+  { name: 'church-close', building: { kind: 'church' }, aboveGround: 2, yaw: 25, pitch: 14, back: 30, time: 16.5 },
   { name: 'walk-taiga', border: { a: 'taiga', b: null, minEach: 0.95 }, yaw: 120, pitch: 0, time: 11, mode: 'walk' },
 ];
 
@@ -188,6 +193,20 @@ async function main(): Promise<void> {
           x = loc.x;
           z = loc.z;
         }
+      }
+      if (preset.building) {
+        const q = preset.building;
+        const handle = await page
+          .waitForFunction((k) => window.__world?.findBuilding(k.kind, k.nth) ?? null, q, { timeout: 30_000 })
+          .catch(() => null);
+        const loc = handle ? await withWorld(page, (api, k) => api.findBuilding(k.kind, k.nth), q) : null;
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no ${q.kind} (island mode only)`);
+          continue;
+        }
+        x = loc.x;
+        z = loc.z;
+        yaw = loc.yaw + yaw;
       }
       if (preset.back) {
         const rad = (yaw * Math.PI) / 180;

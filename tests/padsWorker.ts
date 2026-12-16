@@ -25,6 +25,7 @@ export interface PadsChunk {
   /** Buildings and structures in the chunk's mesh, and a hash of its bytes. */
   townCount: number;
   townHash: number;
+  townTris: number;
   genMs: number;
 }
 
@@ -59,7 +60,8 @@ for (const [cx, cz] of job.chunks) {
     instances: d.vegetation.instances,
     count: d.vegetation.count,
     townCount: t?.count ?? 0,
-    townHash: t ? hash([t.positions, t.normals, t.colors, t.indices]) : 0,
+    townHash: t ? hash([t.positions, t.normals, t.colors, t.info, t.indices]) : 0,
+    townTris: t ? t.indices.length / 3 : 0,
     genMs: d.genMs,
   });
 }

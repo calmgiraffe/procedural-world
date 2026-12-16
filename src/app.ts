@@ -472,6 +472,17 @@ export class App {
           streetYaw: (Math.atan2(-ax, -az) * 180) / Math.PI,
         };
       },
+      findBuilding: (kind, nth = 0) => {
+        const sites = [...(this.chunks.plan?.sites ?? [])].sort((p, q) => Number(q.kind === 'town') - Number(p.kind === 'town'));
+        const b = sites.flatMap((s) => s.buildings).filter((o) => o.kind === kind)[nth];
+        if (!b) return null;
+        return {
+          x: worldX(b, b.ha + b.porch, b.door.offset),
+          z: worldZ(b, b.ha + b.porch, b.door.offset),
+          yaw: (Math.atan2(b.ax, b.az) * 180) / Math.PI,
+          storeys: b.storeys,
+        };
+      },
       biomeWeightsAt: (x, z) => {
         const w = this.biomeWeightsAt(x, z);
         const out: Record<string, number> = {};
