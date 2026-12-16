@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns:** D1 sites and layouts · D2 building generator · D3 decay, props and collision
+- [ ] **D. Towns and loot spots:** D1 island site plan (towns and lone buildings), layouts, pads and loot-spot data · D2 building generator · D3 decay, props and collision
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 
@@ -107,12 +107,16 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Heights don't depend on evaluation order and differ between seeds.
   - `npm run verify` as always. Walktest, perf and all existing presets keep running on the infinite world (`island=0`), because their searches need alpine peaks, marsh and rainforest, which a small island may not have.
   - Screenshots at 1024x576: `island-aerial` and `island-low`, with `--query=island=2000`.
-- **D. Towns**
+- **D. Towns and loot spots** (draft revised 2026-12-15 for the island; still to be agreed)
   - Tests:
+    - site counts per kind fall in the loot table's ranges (scaled by island area), for 3 seeds and sizes of 2 and 3 km
+    - spacing: towns and villages ≥ 400 m apart, lone buildings ≥ 120 m from everything
+    - no site in alpine, marsh or ocean; tundra only hamlets and lone buildings
     - building counts match each size class
-    - no town in tundra or alpine
     - footprints are flat
     - buildings face the street
+    - every building has ≥ 1 loot spot; spots lie inside its footprint and on its floor; tiers follow the site kind
+    - the plan is deterministic and the same in any worker
   - Walktest: a wall blocks walking.
   - Perf: frame time at street level in the busiest town (report p50/p99).
   - Screenshots: street-level and aerial views of each town size, plus a desert town and a forest town.
@@ -122,6 +126,14 @@ Everything below is **my draft**; we finalise each block together before its sta
 - **F. Sound**
   - Tests: an offline audio check (OfflineAudioContext) that each biome's ambience gain follows the biome weights, that M mutes, and that footstep surfaces are classified correctly.
   - Plus a manual listening pass by you.
+
+### Later: the battle-royale game (not yet staged)
+Discussed on 2026-12-15. Each becomes a stage with agreed checks before it starts:
+- **Multiplayer:** a Node server, player presence and avatars. Clients share only the seed and island size; the server runs the same pure modules to check positions.
+- **Match loop:** lobby, the drop (using the fly controller), the shrinking zone, last player standing.
+- **Loot and combat:** items spawned at the loot spots from stage D, weapons, server-decided hits.
+
+Suggested priority after D: F (sound) first, then B (rivers), with C (roads) and E (landmarks) optional.
 
 ## Decision log
 _(Each step adds what was decided or changed, with the date.)_
@@ -469,13 +481,29 @@ Files that change:
   - It hugs the terrain at every level of detail with no z-fighting.
 - **Props:** guardrails where the ground beside the road drops more than 4 m, and telephone pole lines (45 m spacing, with wires) along roads chosen by seed. Both are instanced.
 
-### D. Towns
-- **Sites:** on a 1.6 km jittered grid inside each region.
+### D. Towns and loot spots
+**Revised 2026-12-15 for the battle-royale island (D0).** Towns and lone buildings are where loot spawns; the island is planned once as a whole (no 8 km regions, gates or edge rules). The original infinite-world rules below the loot table still apply where they don't conflict.
+
+- **Loot spread** (the reason for the site mix):
+
+  | Kind | Count (2 km island) | Loot | Role |
+  |---|---|---|---|
+  | Large town | 1 | best | hot drop: high risk, high reward |
+  | Villages and hamlets | 3–5 | medium | the main spread of drops |
+  | Lone buildings (farmhouse, barn, cabin) | 10–20 | small, each | gear for players who avoid towns; makes the land between towns worth crossing |
+  | Landmarks (stage E, later) | a few | high, exposed or hard to reach | — |
+  | Ground spawns (crates, crash sites) | later loot stage | small | so remote areas aren't empty |
+
+  Counts scale with island area (`?island=N`). The ratios stay the same.
+- **Island plan:** one pure plan per (seed, island size), computed once in a worker from Layer 0 and broadcast. It is the same Layer 1 idea as the region plan, with the island as its single region.
+- **Sites:**
   - Ground must be flat: under 6% slope across the footprint.
-  - Biome must be grassland, desert, forest edge or plains, never tundra, alpine or steep ground.
-  - Sites score higher near rivers (150–600 m) or road crossings.
-  - Towns are at least 1.5 km apart.
+  - Never in alpine, marsh or ocean, or on steep ground. Tundra gets hamlets and lone buildings only. (The original "never tundra" rule had no reason behind it, and tundra is the flattest biome.)
+  - Towns and villages are at least 400 m apart; lone buildings are at least 120 m from each other and from any town.
+  - At least one village or hamlet sits near the coast, so drops vary.
+  - Sites score higher near rivers (150–600 m) or road crossings once B and C exist.
 - **Sizes:** hamlet 4–6 buildings, village 10–20, town 25–40 with a square.
+- **Loot spots (data only in D):** every building records where loot can go: floor points by the walls, shelves and counters, each a position and a tier (from the site kind). Which items spawn there belongs to a later loot stage, once weapons exist.
 - **Layout:**
   - The main-street axis follows the flattest direction, and roads route to the street ends.
   - Lots line both sides, with buildings facing the street.
