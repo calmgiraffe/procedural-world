@@ -22,6 +22,7 @@ import { Rng, deriveSeed, hash3, toUnit } from '../core/rng.ts';
 import { COARSE, type TerrainShape } from '../terrain/heightfield.ts';
 import { ISLAND } from '../terrain/island.ts';
 import { HALF_TURN_DIRECTIONS } from './geometry.ts';
+import { type Road, planRoads, trackReach } from './roads.ts';
 import {
   STREET_NODE,
   SETTLEMENTS,
@@ -30,6 +31,7 @@ import {
   type Site,
   SiteGround,
   GroundCache,
+  alpineGround,
   groundInvalid,
   layoutLone,
   layoutSettlement,
@@ -42,6 +44,8 @@ export interface IslandPlan {
   /** Island size (edge of its square), m. */
   size: number;
   sites: Site[];
+  /** Roads between the settlements and tracks to farmhouses and barns (stage R). */
+  roads: Road[];
 }
 
 export const PLAN = {
@@ -112,7 +116,7 @@ export function siteCounts(size: number): { town: CountRange; settlements: Count
 const KIND_INDEX: Record<SettlementKind | 'lone', number> = { town: 0, village: 1, hamlet: 2, lone: 3 };
 
 /** Layer 0 sampled every 16 m over the island's square plus a margin. */
-class PlanGrid {
+export class PlanGrid {
   readonly m: number;
   readonly n: number;
   readonly h: Float64Array;
@@ -120,6 +124,10 @@ class PlanGrid {
   readonly invalid: Uint8Array;
   readonly tundra: Uint8Array;
   readonly biome: Uint8Array;
+  /** 1 where the node is marsh (any marsh weight). */
+  readonly marsh: Uint8Array;
+  /** 1 where the node is at or near alpine snow. */
+  readonly alpine: Uint8Array;
   private readonly sums: { slope: Float64Array; invalid: Float64Array; tundra: Float64Array };
 
   constructor(shape: TerrainShape, size: number) {
@@ -131,6 +139,8 @@ class PlanGrid {
     this.invalid = new Uint8Array(n * n);
     this.tundra = new Uint8Array(n * n);
     this.biome = new Uint8Array(n * n);
+    this.marsh = new Uint8Array(n * n);
+    this.alpine = new Uint8Array(n * n);
     const w = new Float64Array(REGION_BIOME_COUNT);
     const regions = shape.regions;
     for (let j = 0; j < n; j++) {
@@ -143,7 +153,10 @@ class PlanGrid {
         regions.regionWeightsAt(x, z, w);
         const b = dominantBiome(w, REGION_BIOME_COUNT);
         this.biome[k] = b;
-        this.invalid[k] = groundInvalid(h, w[BIOME_MARSH] ?? 0, regions.temperature.at(x, z)) ? 1 : 0;
+        const t0 = regions.temperature.at(x, z);
+        this.invalid[k] = groundInvalid(h, w[BIOME_MARSH] ?? 0, t0) ? 1 : 0;
+        this.marsh[k] = (w[BIOME_MARSH] ?? 0) > 0 ? 1 : 0;
+        this.alpine[k] = alpineGround(h, t0) ? 1 : 0;
         this.tundra[k] = b === BIOME_TUNDRA ? 1 : 0;
       }
     }
@@ -309,10 +322,20 @@ function streetDirections(grid: PlanGrid, x: number, z: number, length: number, 
     });
 }
 
-/** Plans the island of `shape` (null in the infinite world). */
-export function planIsland(shape: TerrainShape): IslandPlan | null {
+/** Wall-clock time of each planning phase, ms (for the planning-time check). */
+export interface PlanTiming {
+  sites: number;
+  roads: number;
+}
+
+/**
+ * Plans the island of `shape` (null in the infinite world). `timing`, if
+ * given, receives how long each phase took; it never changes the plan.
+ */
+export function planIsland(shape: TerrainShape, timing?: PlanTiming): IslandPlan | null {
   const size = shape.islandSize;
   if (size <= 0) return null;
+  const t0 = performance.now();
   const seed = shape.seed;
   const js = deriveSeed(seed, 70);
   const grid = new PlanGrid(shape, size);
@@ -383,6 +406,9 @@ export function planIsland(shape: TerrainShape): IslandPlan | null {
 
   let lone = 0;
   let attempts = 0;
+  // Ground a farm track could reach from the first town (stage R).
+  const first = sites[0];
+  const reach = first ? trackReach(grid, first.x, first.z) : new Uint8Array(grid.n * grid.n);
   for (const k of orderOf('lone')) {
     if (lone >= loneTarget || attempts >= PLAN.attempts.lone) break;
     const x = grid.x(k);
@@ -407,12 +433,20 @@ export function planIsland(shape: TerrainShape): IslandPlan | null {
       [fz, -fx],
       [-fx, -fz],
     ];
-    const site = layoutLone(g, loneKind(grid.biome[k] ?? 0, rng), x, z, facings, rng);
+    // A farmhouse or barn no track can reach is a cabin, which gets none.
+    const rolled = loneKind(grid.biome[k] ?? 0, rng);
+    const site = layoutLone(g, rolled !== 'cabin' && !reach[k] ? 'cabin' : rolled, x, z, facings, rng);
     if (!site || sites.some((s) => siteDistance(s, site) < PLAN.loneSpacing)) continue;
     site.id = sites.length;
     site.biome = grid.biome[k] ?? 0;
     sites.push(site);
     lone++;
   }
-  return { seed, size, sites };
+  const t1 = performance.now();
+  const roads = planRoads(shape, grid, sites);
+  if (timing) {
+    timing.sites = t1 - t0;
+    timing.roads = performance.now() - t1;
+  }
+  return { seed, size, sites, roads };
 }

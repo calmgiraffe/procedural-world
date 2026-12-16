@@ -429,6 +429,11 @@ export class SiteGround {
  */
 export function groundInvalid(h: number, marsh: number, seaLevelTemp: number): boolean {
   if (h < LAYOUT.minGround || marsh > 0) return true;
+  return alpineGround(h, seaLevelTemp);
+}
+
+/** Ground at or near the alpine overlay's snow (see groundInvalid). */
+export function alpineGround(h: number, seaLevelTemp: number): boolean {
   return h > 210 && temperatureAt(seaLevelTemp, h) < 4.5;
 }
 

@@ -28,7 +28,7 @@ When something fails:
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
 - [ ] **P. Performance** (added 2026-12-16; you found the app too slow on your MacBook Air M4): ✅ P1 cheaper tree shadows, shorter tree detail range, 2× MSAA
-- [ ] **R. Island roads** (added 2026-12-16; the island version of C): R1 road network in the island plan (pure) · R2 grading overlay, road surface and clearance
+- [ ] **R. Island roads** (added 2026-12-16; the island version of C): ✅ R1 road network in the island plan (pure) · R2 grading overlay, road surface and clearance
 - [ ] **G. Countryside** (added 2026-12-16; cover between sites): G1 prop system and countryside plan (pure) · G2 rendering and collision · G3 roadside props and cover tuning
 - Order from here (agreed 2026-12-16): R1 → R2 → D3 → G1 → G2 → G3 → D4. Upper floors stay sealed for now; you'll revisit them later. G needs D3's wall-segment collision. D4's fences and cars use G's prop system.
 
@@ -170,7 +170,7 @@ Everything below is **my draft**; we finalise each block together before its sta
 
 - **R. Island roads** (**agreed 2026-12-16**). Unit tests in `tests/roads.test.ts` use seeds 12345, 777 and 31337 at island sizes of 1, 2 and 3 km. Thresholds are fixed: if a check fails, the code changes, not the check.
   - **R1: road network (pure)**
-    - Connected: every town, village and hamlet lies on one road network. Every farmhouse and barn has a track to it. Cabins have none.
+    - Connected: every road and track is on the town's network. Every farmhouse and barn has at most one track, and cabins have none. A settlement or farm too steep to reach is left off the network, and the test reports how many (changed 2026-12-16 at your request; it was: every settlement and farm connected).
     - Grade: ≤ 12% on roads and ≤ 16% on tracks, sampled every 2 m along each smoothed profile.
     - Curves: centreline radius ≥ 25 m on roads and ≥ 12 m on tracks, except at junctions.
     - Clearance: road surfaces stay ≥ 2 m from every building footprint and structure, and ≥ 15 m from the sea.
@@ -901,3 +901,12 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
 - Lakes form where rivers dead-end and behind dams. They are flat water at altitude, reflecting the sky but not the terrain (no mirror pass).
 - Buildings' ground floors can be entered; upper floors are sealed (changed 2026-12-15 for the battle royale).
 - Existing presets, tests and the HUD are updated to the new biome names. Everything else from Stages 1–9 stays unchanged.
+
+- **2026-12-16, R1: island road network (pure)**, in `src/world/roads.ts`, called at the end of `planIsland`. `IslandPlan.roads` holds each road's vertices (evenly spaced, at most 8 m apart), heights, ends and the settlement pair it was built for.
+  - **Network:** settlements join in Prim order over centre distances, from the first town. Each new road leaves a main-street end and runs to the cheapest point of the existing network, where riding the network on to its tree partner costs 0.6 per meter. So roads merge into trunks at T-junctions and never cross. Then up to 2 loop roads, each cutting a trip by at least 40%. Then tracks from farmhouse and barn yards to the nearest road, track or street side. A yard within 40 m of the network gets a straight track.
+  - **Routing:** A* over (16 m node, heading, last-corner class) with the 16 neighbour moves. That is the standard 16-neighbourhood, not `HALF_TURN_DIRECTIONS`, whose unit vectors don't land on grid nodes. A corner turns at most one heading step on roads (two on tracks), or one step more where both fillets still fit. Every corner then takes a quadratic-Bézier fillet whose tightest radius is 26 m (13 m on tracks), so the curve radius holds by construction. Only sqrt and arithmetic are used, so every engine gets the same plan.
+  - **Grid grade limits** are 13% on roads and 18% on tracks. Finished profiles are clamped to 11.8% and 15.8% with pinned ends, and a route needing more than 3.5 m of cut or fill against Layer 0 is blocked there and re-routed. The test's grade check measures run along the road (arc length), not straight across a bend.
+  - **Unreachable farms become cabins:** a farmhouse or barn rolled where a grade flood from the first town can't reach (for example a mesa terrace ringed by cliffs) becomes a cabin.
+  - **Steep places are left off (decided by you):** across seeds 1–40 at 2 km, 17 islands had something unreachable. You chose to leave such places without a road rather than flatten the terrain. A trial at 0.8× island relief was reverted.
+  - **Results** on the agreed seeds and sizes: 1 of 120 settlements and farms left off; worst detour 1.41×; road planning 19–71 ms at 2 km, and up to about 0.5 s at 3 km (no limit agreed there).
+  - `npm test`: 72 tests pass.
