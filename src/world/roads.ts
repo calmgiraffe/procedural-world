@@ -104,7 +104,11 @@ export const ROADS = {
   /** Loop roads: at most this many, each cutting a trip by at least this share. */
   loops: 2,
   loopCut: 0.4,
-  /** Most cut or fill against Layer 0 under a profile (the agreed check allows 4 m after erosion), m. */
+  /** Level shoulder beside the surface (the road pad's core, pads.ts), m: wide enough that the 2 m terrain mesh is level across the surface. */
+  shoulder: 2.5,
+  /** Largest change of grade at a vertex (vertical curves, see verticalCurves). */
+  gradeChange: 0.03,
+  /** Most cut or fill against Layer 0 under a profile and its shoulders (the agreed check allows 4 m after erosion), m. */
   maxCutFill: 3.5,
   /** A branch leaves an existing road from a grid node this far from it, m. */
   junction: [16, 32] as const,
@@ -1225,9 +1229,12 @@ class RoadPlanner {
     const spec = ROADS[kind];
     const hw = spec.width / 2;
     const N = pts.length / 2;
+    const edge = hw + ROADS.shoulder;
     const centre: number[] = [];
     const left: number[] = [];
     const right: number[] = [];
+    // Layer 0 at the edges of the levelled shoulders (pads.ts), for the cut and fill check.
+    const outer: number[] = [];
     for (let k = 0; k < N; k++) {
       const a = Math.max(0, k - 1);
       const b = Math.min(N - 1, k + 1);
@@ -1241,6 +1248,9 @@ class RoadPlanner {
       centre.push(this.shape.heightAt(x, z));
       left.push(this.shape.heightAt(x - dz * hw, z + dx * hw));
       right.push(this.shape.heightAt(x + dz * hw, z - dx * hw));
+      const ol = this.shape.heightAt(x - dz * edge, z + dx * edge);
+      const or = this.shape.heightAt(x + dz * edge, z - dx * edge);
+      outer.push(ol, or);
     }
     let p = centre.map((c, k) => (c + (left[k] ?? c) + (right[k] ?? c)) / 3);
     const pin = (): void => {
@@ -1283,14 +1293,51 @@ class RoadPlanner {
       }
       if (change === 0) break;
     }
+    this.verticalCurves(p, ds);
     const bad: number[] = [];
     for (let k = 1; k < N; k++) if (Math.abs((p[k] ?? 0) - (p[k - 1] ?? 0)) > g * (ds[k] ?? 0) + 1e-9) bad.push(k);
     for (let k = 0; k < N; k++) {
       const v = p[k] ?? 0;
-      const worst = Math.max(Math.abs(v - (centre[k] ?? v)), Math.abs(v - (left[k] ?? v)), Math.abs(v - (right[k] ?? v)));
+      const worst = Math.max(
+        Math.abs(v - (centre[k] ?? v)),
+        Math.abs(v - (left[k] ?? v)),
+        Math.abs(v - (right[k] ?? v)),
+        Math.abs(v - (outer[2 * k] ?? v)),
+        Math.abs(v - (outer[2 * k + 1] ?? v)),
+      );
       if (worst > ROADS.maxCutFill) bad.push(k);
     }
     return bad.length > 0 ? { bad } : { heights: p };
+  }
+
+  /**
+   * Vertical curves: limits the change of grade at each vertex to
+   * ROADS.gradeChange, so crests and dips are rounded over several vertices
+   * (the 2 m terrain mesh can't draw a sharp kink exactly). Each step clamps
+   * a vertex towards the chord of its neighbours, which never steepens a
+   * grade; the end vertices (pinned or not) don't move.
+   */
+  private verticalCurves(p: number[], ds: readonly number[]): void {
+    const N = p.length;
+    const c = ROADS.gradeChange;
+    for (let it = 0; it < 4000; it++) {
+      let change = 0;
+      for (let k = 1; k < N - 1; k++) {
+        const d1 = ds[k] ?? 1;
+        const d2 = ds[k + 1] ?? 1;
+        const w = 1 / d1 + 1 / d2;
+        const mid = ((p[k - 1] ?? 0) / d1 + (p[k + 1] ?? 0) / d2) / w;
+        const lo = mid - c / w;
+        const hi = mid + c / w;
+        const v = p[k] ?? 0;
+        const nv = v < lo ? lo : v > hi ? hi : v;
+        if (nv !== v) {
+          change = Math.max(change, Math.abs(nv - v));
+          p[k] = nv;
+        }
+      }
+      if (change < 1e-6) break;
+    }
   }
 
   /** Vertices of a curve too near a footprint, a structure or (on Layer 0 every 2 m) the sea. */

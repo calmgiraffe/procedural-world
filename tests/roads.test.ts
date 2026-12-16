@@ -4,7 +4,10 @@
  * re-derived here from the plan's numbers (own sampling, distances and
  * attachment tests), not taken from the planner's helpers.
  */
-import { CELL_SIZE } from '../src/config.ts';
+import { CELL_SIZE, CHUNK_SIZE } from '../src/config.ts';
+import { chunkByteAt } from '../src/terrain/sampling.ts';
+import { VEG_STRIDE } from '../src/vegetation/species.ts';
+import { decodeSurface, grassAllowed } from '../src/world/pads.ts';
 import { TerrainShape } from '../src/terrain/heightfield.ts';
 import type { Rect } from '../src/world/geometry.ts';
 import { type PlanTiming, planIsland } from '../src/world/islandPlan.ts';
@@ -12,6 +15,8 @@ import type { Road } from '../src/world/roads.ts';
 import { type Site, STREET_NODE } from '../src/world/towns.ts';
 import { assert, test } from './harness.ts';
 import { type Planned, planned } from './plans.ts';
+import { type World, borderDiff, centrelineDistance, drawnHeight, generatedWorlds, hashBytes, key, label as worldLabel, runAll as runChunkJobs } from './chunks.ts';
+import type { PadsJob } from './padsWorker.ts';
 
 const SEEDS = [12345, 777, 31337];
 const SIZES = [1000, 2000, 3000];
@@ -505,4 +510,212 @@ test('plans with roads are the same on every build; road planning adds at most 1
       }
     });
   }
+});
+
+// --- R2: grading overlay, surface and clearance ---------------------------------
+
+const R2_SIZES = [1000, 2000, 3000];
+/** The agreed limits. */
+const ON_PROFILE = 0.05;
+const LEVEL = 0.02;
+const CUT_FILL = 4;
+/** The smallest street clearance of any plant layer (TOWN_CLEARANCE), m. */
+const PLANT_CLEARANCE = 0.6;
+/** Grass may not root this near a road surface (the shader stops at GRASS_CLEARANCE; the rest covers bilinear error), m. */
+const GRASS_NEAR = 0.5;
+/** A point this near an earlier pad's core is that pad's ground: a 2 m mesh triangle around it may reach the core (a cell diagonal is 2.83 m), m. */
+const CONTESTED = 3.5;
+
+let r2: Promise<World[]> | null = null;
+function r2Worlds(): Promise<World[]> {
+  r2 ??= generatedWorlds(SEEDS, R2_SIZES);
+  return r2;
+}
+
+/** Unit direction of segment k of a road. */
+function segDir(road: Road, k: number): [number, number] {
+  const [ax, az] = vertex(road, k);
+  const [bx, bz] = vertex(road, k + 1);
+  const L = Math.hypot(bx - ax, bz - az);
+  return [(bx - ax) / L, (bz - az) / L];
+}
+
+/**
+ * Points every `step` m along a road's centreline: position, profile height,
+ * and the unit tangent of the curve the polyline follows (the corner
+ * bisectors at vertices, blended in between), so "across" is square to the curve.
+ */
+function centreline(road: Road, step: number, fn: (x: number, z: number, h: number, dx: number, dz: number) => void): void {
+  const n = vertexCount(road);
+  for (let k = 0; k + 1 < n; k++) {
+    const [ax, az] = vertex(road, k);
+    const [bx, bz] = vertex(road, k + 1);
+    const L = Math.hypot(bx - ax, bz - az);
+    if (L === 0) continue;
+    const [dx, dz] = segDir(road, k);
+    const [px, pz] = k > 0 ? segDir(road, k - 1) : [dx, dz];
+    const [nx, nz] = k + 2 < n ? segDir(road, k + 1) : [dx, dz];
+    const mA = [px + dx, pz + dz];
+    const mB = [dx + nx, dz + nz];
+    const lA = Math.hypot(mA[0] ?? 0, mA[1] ?? 0);
+    const lB = Math.hypot(mB[0] ?? 0, mB[1] ?? 0);
+    const h0 = road.heights[k] ?? 0;
+    const h1 = road.heights[k + 1] ?? 0;
+    const m = Math.max(1, Math.ceil(L / step));
+    for (let i = k === 0 ? 0 : 1; i <= m; i++) {
+      const t = i / m;
+      const tx = (1 - t) * (mA[0] ?? 0) / lA + t * (mB[0] ?? 0) / lB;
+      const tz = (1 - t) * (mA[1] ?? 0) / lA + t * (mB[1] ?? 0) / lB;
+      const tl = Math.hypot(tx, tz);
+      fn(ax + t * (bx - ax), az + t * (bz - az), h0 + t * (h1 - h0), tx / tl, tz / tl);
+    }
+  }
+}
+
+/** True where (x, z) is near the core of a pad before road r in pad order (rect pads, then earlier roads). */
+function contested(w: World, r: number, x: number, z: number): boolean {
+  for (const p of w.pads) if (rectDistance(p.core, x, z) <= CONTESTED) return true;
+  for (let q = 0; q < r; q++) {
+    const o = w.roads[q];
+    if (o && centrelineDistance(o.road.points, x, z) <= o.coreHalf + CONTESTED) return true;
+  }
+  return false;
+}
+
+test('R2 seams: chunk pairs crossed by a road are bit-identical, and a wider margin changes nothing', async () => {
+  const list = await r2Worlds();
+  const wideJobs: PadsJob[] = [];
+  const wideOf: World[] = [];
+  let pairs = 0;
+  for (const w of list) {
+    const found: [number, number, boolean][] = [];
+    for (const kind of ['road', 'track'] as const) {
+      const pad = w.roads.find((p) => p.road.kind === kind);
+      if (!pad) continue;
+      const pts = pad.road.points;
+      for (let k = 0; k + 3 < pts.length; k += 2) {
+        const [ax, az, bx, bz] = [pts[k] ?? 0, pts[k + 1] ?? 0, pts[k + 2] ?? 0, pts[k + 3] ?? 0];
+        const kx = Math.floor(Math.max(ax, bx) / CHUNK_SIZE);
+        if (Math.floor(Math.min(ax, bx) / CHUNK_SIZE) !== kx) {
+          found.push([kx - 1, Math.floor(az / CHUNK_SIZE), true]);
+          break;
+        }
+        const kz = Math.floor(Math.max(az, bz) / CHUNK_SIZE);
+        if (Math.floor(Math.min(az, bz) / CHUNK_SIZE) !== kz) {
+          found.push([Math.floor(ax / CHUNK_SIZE), kz - 1, false]);
+          break;
+        }
+      }
+    }
+    assert(found.length > 0, `${worldLabel(w)}: no road crosses a chunk border`);
+    const chunks: [number, number][] = [];
+    for (const [cx, cz, east] of found) {
+      const a = w.chunks.get(key(cx, cz));
+      const b = w.chunks.get(east ? key(cx + 1, cz) : key(cx, cz + 1));
+      assert(a !== undefined && b !== undefined, `${worldLabel(w)}: pair at ${cx},${cz} not generated`);
+      const d = borderDiff(a, b, east);
+      assert(d === null, `${worldLabel(w)}: chunk ${cx},${cz} ${east ? 'east' : 'south'} border: ${d ?? ''}`);
+      chunks.push([cx, cz], east ? [cx + 1, cz] : [cx, cz + 1]);
+      pairs++;
+    }
+    wideJobs.push({ seed: w.seed, size: w.size, chunks, extraMargin: 14 });
+    wideOf.push(w);
+  }
+  const wide = await runChunkJobs(wideJobs);
+  wide.forEach((chunks, k) => {
+    const w = wideOf[k];
+    if (!w) return;
+    for (const c of chunks) {
+      const n = w.chunks.get(key(c.cx, c.cz));
+      assert(n !== undefined, 'chunk missing');
+      assert(hashBytes([n.heights, n.normals, n.surface]) === hashBytes([c.heights, c.normals, c.surface]), `${worldLabel(w)}: chunk ${c.cx},${c.cz} differs with a wider margin`);
+      assert(n.count === c.count, `${worldLabel(w)}: chunk ${c.cx},${c.cz}: plants differ with a wider margin`);
+    }
+  });
+  console.log(`        ${pairs} chunk pairs crossed by a road or track`);
+});
+
+test('R2 grading: centreline within 5 cm of the profile, level across within 2 cm, cut or fill at most 4 m', async () => {
+  const list = await r2Worlds();
+  let worstOn = 0;
+  let worstLevel = 0;
+  let worstCut = 0;
+  let points = 0;
+  for (const w of list) {
+    w.roads.forEach((pad, r) => {
+      const road = pad.road;
+      const what = `${worldLabel(w)} ${road.kind} ${r}`;
+      // Across: within the surface, half a meter in from each edge.
+      const across = pad.half - 0.5;
+      centreline(road, 2, (x, z, h, dx, dz) => {
+        if (contested(w, r, x, z)) return;
+        const c = drawnHeight(w, x, z);
+        const on = Math.abs(c - h);
+        worstOn = Math.max(worstOn, on);
+        assert(on <= ON_PROFILE, `${what}: drawn surface at ${x.toFixed(1)}, ${z.toFixed(1)} is ${on.toFixed(3)} m off the profile`);
+        for (const s of [-1, 1]) {
+          const px = x - dz * across * s;
+          const pz = z + dx * across * s;
+          if (contested(w, r, px, pz)) continue;
+          const lv = Math.abs(drawnHeight(w, px, pz) - c);
+          worstLevel = Math.max(worstLevel, lv);
+          assert(lv <= LEVEL, `${what}: at ${x.toFixed(1)}, ${z.toFixed(1)} the surface ${across.toFixed(1)} m across is ${lv.toFixed(3)} m off level`);
+        }
+        // Cut or fill over the whole core.
+        for (let o = -pad.coreHalf; o <= pad.coreHalf + 1e-9; o += 1) {
+          const px = x - dz * o;
+          const pz = z + dx * o;
+          if (o !== 0 && contested(w, r, px, pz)) continue;
+          const cut = Math.abs(drawnHeight(w, px, pz) - drawnHeight(w, px, pz, true));
+          worstCut = Math.max(worstCut, cut);
+          assert(cut <= CUT_FILL, `${what}: cut or fill of ${cut.toFixed(2)} m at ${px.toFixed(1)}, ${pz.toFixed(1)}`);
+        }
+        points++;
+      });
+    });
+  }
+  console.log(`        ${points} centreline points; worst: ${(worstOn * 100).toFixed(1)} cm off the profile, ${(worstLevel * 100).toFixed(1)} cm off level, ${worstCut.toFixed(2)} m cut or fill`);
+});
+
+test('R2: no plant or grass blade on a road or within its clearance', async () => {
+  const list = await r2Worlds();
+  let plants = 0;
+  let nearest = Infinity;
+  let spots = 0;
+  for (const w of list) {
+    for (const c of w.chunks.values()) {
+      for (let k = 0; k < c.count; k++) {
+        const x = c.cx * CHUNK_SIZE + (c.instances[k * VEG_STRIDE] ?? 0);
+        const z = c.cz * CHUNK_SIZE + (c.instances[k * VEG_STRIDE + 2] ?? 0);
+        for (const p of w.roads) {
+          if (x < p.x0 || x > p.x1 || z < p.z0 || z > p.z1) continue;
+          const d = centrelineDistance(p.road.points, x, z) - p.half;
+          nearest = Math.min(nearest, d);
+          assert(d >= PLANT_CLEARANCE - 1e-6, `${worldLabel(w)}: a plant at ${x.toFixed(1)}, ${z.toFixed(1)} is ${d.toFixed(2)} m from a ${p.road.kind}`);
+        }
+        plants++;
+      }
+    }
+    // Grass: every 0.5 m on each surface and 0.5 m beyond its edges, decided as the grass shader does.
+    for (const p of w.roads) {
+      const reach = p.half + GRASS_NEAR;
+      centreline(p.road, 0.5, (x, z, _h, dx, dz) => {
+        for (let o = -reach; o <= reach + 1e-9; o += 0.5) {
+          const px = x - dz * o;
+          const pz = z + dx * o;
+          const cx = Math.floor(px / CHUNK_SIZE);
+          const cz = Math.floor(pz / CHUNK_SIZE);
+          const c = w.chunks.get(key(cx, cz));
+          assert(c !== undefined, `${worldLabel(w)}: chunk ${cx},${cz} not generated`);
+          const lx = px - cx * CHUNK_SIZE;
+          const lz = pz - cz * CHUNK_SIZE;
+          const streetD = decodeSurface(chunkByteAt(c.surface, lx, lz, 0) * 255);
+          const builtD = decodeSurface(chunkByteAt(c.surface, lx, lz, 1) * 255);
+          assert(!grassAllowed(streetD, builtD), `${worldLabel(w)}: grass allowed at ${px.toFixed(2)}, ${pz.toFixed(2)} by a ${p.road.kind} (mask ${streetD.toFixed(2)} m)`);
+          spots++;
+        }
+      });
+    }
+  }
+  console.log(`        ${plants} plants, nearest ${nearest.toFixed(2)} m from a road surface; ${spots} blade spots checked`);
 });

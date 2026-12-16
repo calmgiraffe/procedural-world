@@ -43,6 +43,8 @@ interface Preset {
    * or (`street`) a spot on its main street looking along it.
    */
   town?: { kind: string; street?: boolean };
+  /** ...or a spot on a road or track (`findRoad`, island mode), looking along it (yaw is added). */
+  road?: { kind: 'road' | 'track'; where: 'mid' | 'town' | 'yard' | 'straight' };
   /** ...or in front of the `nth` building of a kind (`findBuilding`), looking at it (yaw is added). */
   building?: { kind: string; nth?: number };
   /** Camera height above the ground (or absolute `y`). */
@@ -101,6 +103,11 @@ const PRESETS: Preset[] = [
   // Stage D (run with --query=island=2000): the large town from the air and at street level.
   { name: 'town-aerial', town: { kind: 'town' }, aboveGround: 75, yaw: 35, pitch: -24, back: 150, time: 10.5 },
   { name: 'town-street', town: { kind: 'town', street: true }, aboveGround: 1.7, yaw: 0, pitch: -2, time: 15.5 },
+  // Stage R (run with --query=island=2000): roads and tracks.
+  { name: 'road-aerial', road: { kind: 'road', where: 'mid' }, aboveGround: 45, yaw: 25, pitch: -30, back: 70, time: 10.5 },
+  { name: 'road-ground', road: { kind: 'road', where: 'mid' }, aboveGround: 1.7, yaw: 0, pitch: -3, time: 15.5 },
+  { name: 'road-town', road: { kind: 'road', where: 'town' }, aboveGround: 8, yaw: 0, pitch: -8, back: 12, time: 10.5 },
+  { name: 'road-track', road: { kind: 'track', where: 'yard' }, aboveGround: 1.7, yaw: 0, pitch: -3, time: 15.5 },
   { name: 'house-close', building: { kind: 'house', nth: 1 }, aboveGround: 2.2, yaw: 18, pitch: 6, back: 14, time: 15.5 },
   { name: 'shop-close', building: { kind: 'shop' }, aboveGround: 1.8, yaw: -20, pitch: 8, back: 12, time: 10.5 },
   { name: 'house-inside', building: { kind: 'house', nth: 1 }, aboveGround: 1.7, yaw: 0, pitch: -12, back: -2.5, time: 15.5 },
@@ -195,6 +202,20 @@ async function main(): Promise<void> {
           x = loc.x;
           z = loc.z;
         }
+      }
+      if (preset.road) {
+        const q = preset.road;
+        const handle = await page
+          .waitForFunction((k) => window.__world?.findRoad(k.kind, k.where) ?? null, q, { timeout: 30_000 })
+          .catch(() => null);
+        const loc = handle ? await withWorld(page, (api, k) => api.findRoad(k.kind, k.where), q) : null;
+        if (!loc) {
+          console.log(`[shots] skip ${preset.name}: no ${q.kind} (${q.where}) (island mode only)`);
+          continue;
+        }
+        x = loc.x;
+        z = loc.z;
+        yaw = loc.yaw + yaw;
       }
       if (preset.building) {
         const q = preset.building;

@@ -107,6 +107,12 @@ export interface WorldDebugApi {
    * looks at its front. Null before the plan is known or without one.
    */
   findBuilding(kind: string, nth?: number): { x: number; z: number; yaw: number; storeys: number } | null;
+  /**
+   * A spot on a road or track of the island plan (see world/roadSpots.ts:
+   * 'mid', 'town', 'yard' or 'straight') and the yaw (degrees) to look along
+   * it. Null before the plan is known or without one.
+   */
+  findRoad(kind: 'road' | 'track', where: 'mid' | 'town' | 'yard' | 'straight'): { x: number; z: number; yaw: number } | null;
   /** Biome weights (region map plus overlays) by name; they sum to 1. */
   biomeWeightsAt(x: number, z: number): Record<string, number>;
   groundHeight(x: number, z: number): number | null;

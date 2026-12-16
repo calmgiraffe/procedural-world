@@ -8,8 +8,9 @@ uniform sampler2D uNormal;
 uniform sampler2D uClimate;
 uniform sampler2D uBiomeA;
 uniform sampler2D uBiomeB;
-// Town surface mask (world/pads.ts): signed distances to streets (r) and
-// footprints (g), paved streets (b).
+// Town surface mask (world/pads.ts): signed distances to streets, roads and
+// tracks (r) and footprints (g); paved (b >= 0.5; roads carry wear as
+// 1 - b), and the signed offset from a road's centreline (a; 0 off roads).
 uniform sampler2D uSurface;
 uniform highp sampler2DArray uDetail;
 uniform vec4 uLod;
@@ -99,7 +100,10 @@ void main() {
   vec4 surf = texture2D(uSurface, vUv);
   float streetD = surf.r * (255.0 / SURFACE_SCALE) - SURFACE_RANGE;
   float builtD = surf.g * (255.0 / SURFACE_SCALE) - SURFACE_RANGE;
-  float paved = surf.b;
+  float paved = smoothstep(0.2, 0.45, surf.b);
+  float wear = clamp((1.0 - surf.b) * 2.0, 0.0, 1.0) * paved;
+  float onRoad = smoothstep(0.05, 0.2, surf.a);
+  float lat = abs(surf.a * (255.0 / SURFACE_SCALE) - SURFACE_RANGE);
 
   // Biome weights: region biomes from the chunk's 8 m textures, overlays
   // (alpine, coast, ocean) per pixel, exactly as composeBiomeWeights.
@@ -159,6 +163,10 @@ void main() {
   float yard = (1.0 - smoothstep(0.4, 3.0, builtD + edgeN)) + 0.6 * (1.0 - smoothstep(0.0, 1.6, streetD + edgeN * 0.6));
   yard = clamp(yard, 0.0, 1.0);
   float street = 1.0 - smoothstep(-0.3, 0.1, streetD + (tDirt.a - 0.5) * 0.5);
+  // Worn roads crumble at the edges; tracks keep a grass strip between the wheel ruts.
+  street *= 1.0 - onRoad * paved * wear * (1.0 - smoothstep(-1.1, -0.2, streetD + (tDirt.a - 0.5) * 1.2 + (macro - 0.5) * 0.8));
+  float strip = onRoad * (1.0 - paved) * (1.0 - smoothstep(0.2, 0.45, lat + (tDirt.a - 0.5) * 0.3));
+  street *= 1.0 - 0.75 * strip;
   dirtW += yard * 1.4;
   grassW *= 1.0 - 0.85 * yard;
   float sandW = pSand.a;
@@ -253,8 +261,18 @@ void main() {
     vec4 tA = detailW > 0.0 ? mix(FLAT, texture(uDetail, vec3(wp.xz / 4.0, L_ROCK)), detailW) : FLAT;
     float patchN = texture(uDetail, vec3(wp.xz / 32.0 + 0.21, L_DIRT)).a;
     vec3 asphalt = vec3(0.082, 0.08, 0.077) * (0.78 + 0.45 * tA.b) * mix(1.0, 1.25, smoothstep(0.55, 0.75, patchN));
-    asphalt *= mix(1.0, 0.55, (1.0 - smoothstep(0.12, 0.2, tA.a)) * near);
+    // Cracks: more of them, and more patches, on worn roads away from towns.
+    float crackT = 0.12 + 0.1 * wear;
+    asphalt *= mix(1.0, 0.55, (1.0 - smoothstep(crackT, crackT + 0.08, tA.a)) * near);
+    asphalt = mix(asphalt, asphalt * vec3(1.3, 1.25, 1.15), wear * smoothstep(0.5, 0.7, patchN));
+    // A faded centre line, broken up where the road is worn.
+    float lineW = fwidth(lat);
+    float line = onRoad * (1.0 - smoothstep(0.07 - lineW, 0.07 + lineW, lat));
+    line *= (0.55 - 0.4 * wear) * smoothstep(0.25 + 0.5 * wear, 0.45 + 0.5 * wear, tA.a + (patchN - 0.5) * 0.3);
+    asphalt = mix(asphalt, vec3(0.62, 0.58, 0.45), line);
     vec3 lane = dirtCol * 0.9 * mix(1.0, tDirt.b * 2.0, near);
+    // Wheel ruts on tracks: darker, packed.
+    lane *= 1.0 - 0.28 * onRoad * (1.0 - smoothstep(0.15, 0.4, abs(lat - 0.8)));
     vec3 streetCol = mix(lane, asphalt, paved);
     albedo = mix(albedo, streetCol, street);
     Nf = normalize(mix(Nf, normalize(vec3(N.x + (tA.r - 0.5) * 0.2 * near, N.y, N.z + (tA.g - 0.5) * 0.2 * near)), street));

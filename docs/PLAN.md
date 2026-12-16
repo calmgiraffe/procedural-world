@@ -28,7 +28,7 @@ When something fails:
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
 - [ ] **P. Performance** (added 2026-12-16; you found the app too slow on your MacBook Air M4): ✅ P1 cheaper tree shadows, shorter tree detail range, 2× MSAA
-- [ ] **R. Island roads** (added 2026-12-16; the island version of C): ✅ R1 road network in the island plan (pure) · R2 grading overlay, road surface and clearance
+- [x] **R. Island roads** (added 2026-12-16; the island version of C): ✅ R1 road network in the island plan (pure) · ✅ R2 grading overlay, road surface and clearance
 - [ ] **G. Countryside** (added 2026-12-16; cover between sites): G1 prop system and countryside plan (pure) · G2 rendering and collision · G3 roadside props and cover tuning
 - [x] **S. Illustrative look** (added 2026-12-16 at your request, "i like the style of tf2"): ✅ S1 lighting, painted sky, water and palette
 - Order from here (agreed 2026-12-16): R1 → R2 → D3 → G1 → G2 → G3 → D4. Upper floors stay sealed for now; you'll revisit them later. G needs D3's wall-segment collision. D4's fences and cars use G's prop system.
@@ -912,6 +912,35 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
   - **Results** on the agreed seeds and sizes: 1 of 120 settlements and farms left off; worst detour 1.41×; road planning 19–71 ms at 2 km, and up to about 0.5 s at 3 km (no limit agreed there).
   - `npm test`: 72 tests pass.
 
+
+- **2026-12-16, R2: grading overlay, road surface and clearance.**
+  - **Road pads** (`world/pads.ts`, `PAD_ROAD`, last in pad order): each road or track is one pad, a chain of its centreline segments. In a chunk's list (`padsIn`) only the segments that can reach the chunk are kept. Every segment that claims a sample is in the list in every chunk, and claims beyond the range are dropped, so borders stay bit-identical.
+  - **Mitred segments, not capsules** (deviation): with nearest-point capsules, the surface on the inside of a bend tilts across by grade × width × tan(half the turn), up to 10 cm. Instead, segments meet on their corner bisectors, and lines of equal height run from one bisector to the next. So the surface is level across the curve, and at a corner both segments give the vertex height. The distance used is the offset across the segment's line, and past a road's ends it is the distance to its end vertex.
+  - **Core** = surface plus a level **shoulder of 2.5 m** (`ROADS.shoulder`). The 2 m terrain mesh needs that much for the whole surface to be level across, even on diagonal roads. Then the normal pad skirt. Beside the surface, cut and fill are capped at 3.95 m (`ROAD_PADS.cutFill`).
+  - **R1 changes** (`world/roads.ts`):
+    - Cut and fill against Layer 0 is now also checked at the shoulder edges, not only at the surface edges. Before, one road had 4.8 m of cut there.
+    - **Vertical curves:** the grade may change by at most 3% per vertex (`ROADS.gradeChange`). Each step pulls a vertex towards the chord of its neighbours, which never steepens a grade, and the end vertices don't move. Before, tracks had crests of up to 28% grade change in one vertex, and the 2 m mesh drew them up to 14 cm off the profile.
+    - R1 tests still pass (1 of 120 places left off, worst detour 1.41×, road planning 22–82 ms at 2 km).
+  - **Surface mask** (deviation from the draft's channel use):
+    - R: distance to streets, roads and tracks.
+    - B: paved; on roads it is 255 − 127 × wear, so B ≥ 128 means paved.
+    - A: on roads and tracks, the signed offset from the centreline (0 elsewhere). Distance alone can't place a centre line or ruts at 2 m texels, because bilinear filtering flattens the V-shaped distance at the centre. That is why A carries the offset and wear moved into B.
+    - Wear ramps from 0 at 80 m to 1 at 500 m from the nearest town, village or hamlet centre.
+  - **Shading** (`terrain.frag.glsl`, no new texture reads or draws):
+    - Roads: a faded centre line, broken up where worn; more cracks and patches with wear; worn roads crumble at the edges.
+    - Tracks: darker wheel ruts and a grassy centre strip.
+  - **Vegetation:** `padsBlock` covers roads (offset − half width ≤ the layer's street clearance), and grass reads R as before.
+  - **Debug API** `findRoad(kind, 'mid' | 'town' | 'yard' | 'straight')` (`world/roadSpots.ts`). New `shots` presets `road-aerial`, `road-ground`, `road-town`, `road-track`. The walktest now also walks a road on a 2 km island.
+  - **Checks** (`tests/roads.test.ts`, seeds 12345/777/31337 at 1, 2 and 3 km; chunk generation shared with `pads.test.ts` in `tests/chunks.ts`):
+    - Seams: 13 chunk pairs crossed by a road or track are bit-identical, and identical with a margin 14 cells wider.
+    - Grading, over 18 002 centreline points: worst 2.1 cm off the profile (limit 5), 1.8 cm off level 0.5 m in from each edge (limit 2), 3.90 m cut or fill over the core (limit 4). Points within 3.5 m of an earlier pad's core belong to that pad (junctions, street ends, yards).
+    - Vegetation: no plant within 0.6 m of a road surface (nearest 0.61 m), and grass blocked at 1 028 864 spots on and 0.5 m beside the surfaces.
+    - The pads test's bounds check allows mitred corners to reach 1.1× further (the worst corner reaches 1.04×).
+    - Walktest: 65.1 m along a road across a chunk border, largest eye-height change between frames 0.002 m, never below 4.50 m/s.
+    - Triangles (1024x576), before → after: `island-low` 1 118 730 → 1 113 089 (−0.5%), `town-aerial` 2 451 766 → 2 448 116 (−0.15%). Draw calls unchanged.
+    - Chunk generation on road chunks: +1.0% at worst (seeds 12345 and 777 at 2 km, interleaved runs).
+    - Screenshots `r2-after` (1024x576, island 2000).
+    - `npm run verify -- --quick` passed (75 tests), and so did the walktest.
 - **2026-12-16, S1: illustrative (TF2-like) look** (you asked what it would take to look like TF2; prototyped behind a toggle, then made permanent at your request). Lighting after Mitchell, Francke & Eng 2007, "Illustrative Rendering in Team Fortress 2"; no Valve assets are used.
   - **Lighting** (`shaders/world.glsl`: `styleSun`, `styleRim`), used by terrain, buildings, trees and grass: half-Lambert squared with shadowed texels pushed to the dark end of the same ramp, and a warm band at the terminator. Ambient is scaled to 0.62 to keep the value range. Rim light (sky colour at grazing angles) on walls and tree crowns only; flat tops are left out. Terrain lights by its macro normal with 30% of the detail normal, for a painted look.
   - **Haze** ×1.9 optical depth, so distance falls off in flat layers. **Grade** (`render/hdrPipeline.ts`): saturation 1.12, cool shadows, warm lights.

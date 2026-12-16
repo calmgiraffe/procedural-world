@@ -7,7 +7,7 @@ import { EROSION, Eroder, erosionMargin, type ErosionParams } from './erosion.ts
 import { packSigned, type ChunkData } from './chunkTypes.ts';
 import { placeVegetation } from '../vegetation/placement.ts';
 import { type IslandPlan, planIsland } from '../world/islandPlan.ts';
-import { type Pad, applyPads, buildPads, fillSurface, padsBlock, padsIn } from '../world/pads.ts';
+import { PAD_ROAD, type Pad, applyPads, buildPads, fillSurface, padsBlock, padsIn } from '../world/pads.ts';
 import { buildTownMesh, ownerChunk } from '../towns/buildingMesh.ts';
 
 export interface GeneratorOptions {
@@ -24,6 +24,8 @@ export interface GeneratorOptions {
   plan?: IslandPlan | null;
   /** Test hook: false skips the town pads (terrain as before stage D2). */
   pads?: boolean;
+  /** Test hook: false leaves the roads and tracks out of the pads (terrain as before stage R2). */
+  roads?: boolean;
   /** Test hook: keep each chunk's heights from before the pads in `bareHeights`. */
   keepBare?: boolean;
 }
@@ -74,7 +76,7 @@ export class ChunkGenerator {
     this.cover = new Float32Array(n);
     this.delta = new Float64Array(n);
     this.plan = this.island > 0 ? (opts.plan === undefined ? planIsland(this.shape) : opts.plan) : null;
-    this.pads = this.plan ? buildPads(this.plan) : [];
+    this.pads = this.plan ? buildPads(this.plan).filter((p) => opts.roads !== false || p.kind !== PAD_ROAD) : [];
     this.applyTownPads = opts.pads ?? true;
     this.bareHeights = opts.keepBare ? new Float32Array(CHUNK_SAMPLES * CHUNK_SAMPLES) : null;
     for (const site of this.plan?.sites ?? []) {

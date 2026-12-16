@@ -4,22 +4,22 @@
  * any pad reaches is generated (in worker threads), keeping its heights
  * from before the pads for comparison.
  */
-import { availableParallelism } from 'node:os';
-import { Worker } from 'node:worker_threads';
 import { CELL_SIZE, CHUNK_CELLS, CHUNK_SAMPLES, CHUNK_SIZE } from '../src/config.ts';
 import { chunkByteAt } from '../src/terrain/sampling.ts';
 import type { Rect } from '../src/world/geometry.ts';
-import { PADS, PAD_STREET, type Pad, buildPads, decodeSurface, grassAllowed } from '../src/world/pads.ts';
+import { PADS, PAD_STREET, type RectPad, decodeSurface, grassAllowed } from '../src/world/pads.ts';
 import { VEG_STRIDE } from '../src/vegetation/species.ts';
 import { assert, test } from './harness.ts';
-import { planned } from './plans.ts';
-import type { PadsChunk, PadsJob } from './padsWorker.ts';
+import { type World, borderDiff, centrelineDistance, generatedWorlds, hashBytes, key, label, runAll } from './chunks.ts';
+import type { PadsJob } from './padsWorker.ts';
 
 const SEEDS = [12345, 777, 31337];
 const SIZES = [2000, 3000];
 /** The agreed limit: terrain under a footprint varies by at most this after the pad, m. */
 const FLAT = 0.05;
 const S = CHUNK_SAMPLES;
+/** How far past its round outline a road's mitred corner may reach. */
+const MITER = 1.1;
 
 // --- Own geometry -----------------------------------------------------------
 
@@ -44,93 +44,11 @@ function worldBox(r: Rect, pad: number): [number, number, number, number] {
   return [r.x - ex, r.z - ez, r.x + ex, r.z + ez];
 }
 
-// --- Generation -------------------------------------------------------------
-
-interface World {
-  seed: number;
-  size: number;
-  pads: Pad[];
-  things: number;
-  keys: [number, number][];
-  chunks: Map<string, PadsChunk>;
-}
-
-const key = (cx: number, cz: number): string => `${cx},${cz}`;
-
-function runJob(job: PadsJob): Promise<PadsChunk[]> {
-  return new Promise((resolve, reject) => {
-    const w = new Worker(new URL('./padsWorker.ts', import.meta.url), { workerData: job });
-    w.once('message', (m: PadsChunk[]) => {
-      resolve(m);
-      void w.terminate();
-    });
-    w.once('error', reject);
-  });
-}
-
-/** Runs jobs on a few worker threads at a time. */
-async function runAll(jobs: PadsJob[]): Promise<PadsChunk[][]> {
-  const out: PadsChunk[][] = new Array<PadsChunk[]>(jobs.length);
-  let next = 0;
-  const lanes = Math.max(2, Math.min(8, availableParallelism() - 1));
-  await Promise.all(
-    Array.from({ length: lanes }, async () => {
-      while (next < jobs.length) {
-        const k = next++;
-        const job = jobs[k];
-        if (job) out[k] = await runJob(job);
-      }
-    }),
-  );
-  return out;
-}
-
 let worlds: Promise<World[]> | null = null;
 
-/** Every pad-touched chunk of every test world, with pads and without. */
 function allWorlds(): Promise<World[]> {
-  worlds ??= (async () => {
-    const list: World[] = [];
-    for (const seed of SEEDS) {
-      for (const size of SIZES) {
-        const { plan } = planned(seed, size);
-        const pads = buildPads(plan);
-        const set = new Map<string, [number, number]>();
-        for (const p of pads) {
-          for (let cz = Math.floor(p.z0 / CHUNK_SIZE); cz <= Math.floor(p.z1 / CHUNK_SIZE); cz++) {
-            for (let cx = Math.floor(p.x0 / CHUNK_SIZE); cx <= Math.floor(p.x1 / CHUNK_SIZE); cx++) set.set(key(cx, cz), [cx, cz]);
-          }
-        }
-        const things = plan.sites.reduce((n, s) => n + s.buildings.length + s.structures.length, 0);
-        list.push({ seed, size, pads, things, keys: [...set.values()], chunks: new Map() });
-      }
-    }
-    const jobs: PadsJob[] = [];
-    const owners: World[] = [];
-    const slice = 12;
-    for (const w of list) {
-      for (let k = 0; k < w.keys.length; k += slice) {
-        jobs.push({ seed: w.seed, size: w.size, chunks: w.keys.slice(k, k + slice), extraMargin: 0 });
-        owners.push(w);
-      }
-    }
-    const t0 = performance.now();
-    const results = await runAll(jobs);
-    let n = 0;
-    results.forEach((chunks, k) => {
-      const w = owners[k];
-      if (!w) return;
-      for (const c of chunks) w.chunks.set(key(c.cx, c.cz), c);
-      n += chunks.length;
-    });
-    console.log(`        ${n} chunks generated in ${((performance.now() - t0) / 1000).toFixed(1)} s (worker threads)`);
-    return list;
-  })();
+  worlds ??= generatedWorlds(SEEDS, SIZES);
   return worlds;
-}
-
-function label(w: World): string {
-  return `seed ${w.seed} size ${w.size}`;
 }
 
 /** Visits every sample of the generated chunks inside a rectangle grown by `pad`. */
@@ -154,39 +72,8 @@ function samplesIn(w: World, r: Rect, pad: number, fn: (h: number, bare: number,
 
 // --- Seams --------------------------------------------------------------------
 
-function sampleDiff(a: PadsChunk, ka: number, b: PadsChunk, kb: number): string | null {
-  if (a.heights[ka] !== b.heights[kb]) return `height ${a.heights[ka]} vs ${b.heights[kb]}`;
-  for (let c = 0; c < 4; c++) {
-    if (a.normals[ka * 4 + c] !== b.normals[kb * 4 + c]) return `normal/flow byte ${c}`;
-    if (a.climate[ka * 4 + c] !== b.climate[kb * 4 + c]) return `climate byte ${c}`;
-    if (a.surface[ka * 4 + c] !== b.surface[kb * 4 + c]) return `surface byte ${c}: ${a.surface[ka * 4 + c]} vs ${b.surface[kb * 4 + c]}`;
-  }
-  return null;
-}
-
-/** East (a west of b) or south (a north of b) border. */
-function borderDiff(a: PadsChunk, b: PadsChunk, east: boolean): string | null {
-  for (let k = 0; k < S; k++) {
-    const d = east ? sampleDiff(a, k * S + S - 1, b, k * S) : sampleDiff(a, (S - 1) * S + k, b, k);
-    if (d !== null) return `${east ? 'row' : 'column'} ${k}: ${d}`;
-  }
-  return null;
-}
-
-function hashBytes(views: ArrayBufferView[]): number {
-  let h = 0x811c9dc5;
-  for (const v of views) {
-    const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-    for (let i = 0; i < bytes.length; i++) {
-      h ^= bytes[i] ?? 0;
-      h = Math.imul(h, 0x01000193);
-    }
-  }
-  return h >>> 0;
-}
-
 /** The first chunk border crossed by the shape of a pad of the wanted kind: [cx, cz, east]. */
-function splitBy(pads: readonly Pad[], street: boolean): [number, number, boolean] | null {
+function splitBy(pads: readonly RectPad[], street: boolean): [number, number, boolean] | null {
   for (const p of pads) {
     if ((p.kind === PAD_STREET) !== street) continue;
     const [x0, z0, x1, z1] = worldBox(p.shape, 0);
@@ -268,7 +155,8 @@ test('terrain under each footprint is flat after the pad (spread <= 0.05 m), and
           if (c.heights[k] === c.bare[k]) continue;
           const x = (cx * CHUNK_CELLS + i) * CELL_SIZE;
           const z = (cz * CHUNK_CELLS + j) * CELL_SIZE;
-          const near = w.pads.some((p) => distance(p.core, x, z) < reach);
+          // Roads meet at mitred corners, which reach out by 1 / cos(half the turn) on the outside of a bend (at most 1.1 here).
+          const near = w.pads.some((p) => distance(p.core, x, z) < reach) || w.roads.some((r) => centrelineDistance(r.road.points, x, z) < (r.coreHalf + reach) * MITER);
           assert(near, `${label(w)}: sample ${x}, ${z} changed outside every pad (${c.bare[k]} -> ${c.heights[k]})`);
           changed++;
         }

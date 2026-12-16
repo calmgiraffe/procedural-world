@@ -27,6 +27,7 @@ import { Vegetation } from './vegetation/vegetation.ts';
 import { Grass, GRASS_LAYER } from './vegetation/grass.ts';
 import { Towns } from './towns/townRenderer.ts';
 import { worldX, worldZ } from './world/geometry.ts';
+import { findRoadSpot } from './world/roadSpots.ts';
 
 const DEG = Math.PI / 180;
 const MAX_SAMPLES = 4000;
@@ -482,6 +483,10 @@ export class App {
           yaw: (Math.atan2(b.ax, b.az) * 180) / Math.PI,
           storeys: b.storeys,
         };
+      },
+      findRoad: (kind, where) => {
+        const plan = this.chunks.plan;
+        return plan ? findRoadSpot(plan, kind, where) : null;
       },
       biomeWeightsAt: (x, z) => {
         const w = this.biomeWeightsAt(x, z);

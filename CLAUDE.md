@@ -56,7 +56,8 @@ An infinite, seeded 3D world in the browser: TypeScript, Three.js used only for 
   - `buildings.ts`: building kinds, doors, furniture, loot spots, floor flood fill
   - `loot.ts`: spawn chance and tier odds per site kind
   - `geometry.ts`: oriented rectangles
-  - `pads.ts`: the post-erosion pad overlay (flat footprints, street surfaces, skirts) and the per-chunk surface mask (distances to streets and footprints) that the terrain and grass shaders read
+  - `pads.ts`: the post-erosion pad overlay (flat footprints, street surfaces, mitred road and track pads, skirts) and the per-chunk surface mask (distances to streets, roads and footprints; paved and wear; offset across roads) that the terrain and grass shaders read
+  - `roads.ts`: the road network (R1), `roadSpots.ts`: road spots for the debug API
 - `src/towns/`: `buildingMesh.ts` (pure; workers merge each chunk's buildings and structures into one mesh), `townRenderer.ts` (one mesh and draw call per chunk) and `shaders/building.*.glsl`
 - `src/water/`: sea-level plane, depth atlas, planar reflection
 - `src/sky/`: atmosphere lookup table, sun and moon, shadows, fog uniforms (`shaders/world.glsl`), biome fog easing (`biomeAtmosphere.ts`)
