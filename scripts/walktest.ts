@@ -124,6 +124,63 @@ async function place(page: Page, x: number, z: number, yaw: number, y?: number):
   await waitFrames(page, 60);
 }
 
+/**
+ * A spot in one of the biomes whose slope is between minDeg and maxDeg, both
+ * over 1 m and at the controller's 0.4 m central differences,
+ * and holding for 6 m uphill. Flies there
+ * first so the ground is loaded.
+ */
+async function findSlope(page: Page, biomes: string[], minDeg: number, maxDeg: number): Promise<{ x: number; z: number; uphill: number; deg: number } | null> {
+  for (const biome of biomes) {
+    const c = await withWorld(page, (api, b) => api.findBiome(b), biome);
+    if (!c) continue;
+    await withWorld(page, (api, p) => {
+      api.setMode('fly');
+      api.setCamera({ x: p.x, z: p.z, aboveGround: 80, yaw: 0, pitch: -20 });
+    }, c);
+    await waitFrames(page, 3);
+    await waitSettled(page);
+    const spot = await withWorld(page, (api, p) => {
+      const lo = Math.tan((p.minDeg * Math.PI) / 180);
+      const hi = Math.tan((p.maxDeg * Math.PI) / 180);
+      const grad = (x: number, z: number, e: number): [number, number] | null => {
+        const a = api.groundHeight(x + e, z);
+        const b = api.groundHeight(x - e, z);
+        const cc = api.groundHeight(x, z + e);
+        const d = api.groundHeight(x, z - e);
+        if (a === null || b === null || cc === null || d === null) return null;
+        return [(a - b) / (2 * e), (cc - d) / (2 * e)];
+      };
+      for (let r = 0; r < 600; r += 3) {
+        for (let k = 0; k < 48; k++) {
+          const x = p.x + r * Math.cos((k / 48) * Math.PI * 2);
+          const z = p.z + r * Math.sin((k / 48) * Math.PI * 2);
+          const g1 = grad(x, z, 1);
+          const g4 = grad(x, z, 0.4);
+          if (!g1 || !g4) continue;
+          const m1 = Math.hypot(g1[0], g1[1]);
+          const m4 = Math.hypot(g4[0], g4[1]);
+          if (!(m1 > lo && m1 < hi && m4 > lo && m4 < hi)) continue;
+          // The slope must hold for 6 m uphill, not be a small lip.
+          const ux = g4[0] / m4;
+          const uz = g4[1] / m4;
+          let steady = true;
+          let prev = api.groundHeight(x, z);
+          for (let i = 1; i <= 6 && steady; i++) {
+            const h = api.groundHeight(x + ux * i, z + uz * i);
+            if (h === null || prev === null || !(h - prev > lo && h - prev < hi)) steady = false;
+            prev = h;
+          }
+          if (steady) return { x, z, uphill: Math.atan2(-ux, -uz), deg: (Math.atan(m4) * 180) / Math.PI };
+        }
+      }
+      return null;
+    }, { x: c.x, z: c.z, minDeg, maxDeg });
+    if (spot) return spot;
+  }
+  return null;
+}
+
 async function main(): Promise<void> {
   const seed = Number(arg('seed', '12345'));
   const server = await startServer(process.argv.includes('--preview') ? 'preview' : 'dev');
@@ -203,47 +260,37 @@ async function main(): Promise<void> {
       check(false, 'tree trunk blocks walking', 'no tree found near the meadow');
     }
 
-    // --- too steep to stand on: slides down ---
-    const peak = await withWorld(page, (api) => api.findBiome('alpine'), null);
-    if (peak) {
-      // Fly there first so the ground around it is loaded.
-      await withWorld(page, (api, p) => {
-        api.setMode('fly');
-        api.setCamera({ x: p.x, z: p.z, aboveGround: 80, yaw: 0, pitch: -20 });
-      }, peak);
-      await waitFrames(page, 3);
-      await waitSettled(page);
+    // --- steep ground: 40–70° is a slow scramble, steeper slides you off ---
+    const scrambleSpot = await findSlope(page, ['alpine', 'mesa'], 47, 53);
+    if (scrambleSpot) {
+      const yawUp = (scrambleSpot.uphill * 180) / Math.PI;
+      await place(page, scrambleSpot.x, scrambleSpot.z, yawUp);
+      const still = await record(page, 1000);
+      const sag = still[0].y - still[still.length - 1].y;
+      check(sag < 0.1, 'stands still on a 50° slope', `moved ${sag.toFixed(2)} m down in 1 s (slope ${scrambleSpot.deg.toFixed(0)}°)`);
+      await place(page, scrambleSpot.x, scrambleSpot.z, yawUp);
+      const climb = await record(page, 1500, ['KeyW']);
+      const gain = climb[climb.length - 1].y - climb[0].y;
+      const steady = climb.filter((s) => s.t > 500);
+      const climbSpeed = steady.reduce((a, s) => a + s.speedXZ, 0) / steady.length;
+      check(gain > 1 && climbSpeed < 0.85 * 4.5, 'walks up a 50° slope, slowly', `rose ${gain.toFixed(1)} m in 1.5 s at ${climbSpeed.toFixed(2)} m/s`);
+    } else {
+      check(false, 'walks up a 50° slope, slowly', 'no 50° slope found');
     }
-    const steep = await withWorld(page, (api) => {
-      const c = api.findBiome('alpine');
-      if (!c) return null;
-      for (let r = 0; r < 600; r += 6) {
-        for (let a = 0; a < 24; a++) {
-          const x = c.x + r * Math.cos((a / 24) * Math.PI * 2);
-          const z = c.z + r * Math.sin((a / 24) * Math.PI * 2);
-          const h = api.groundHeight(x, z);
-          const hx = api.groundHeight(x + 1, z);
-          const hz = api.groundHeight(x, z + 1);
-          if (h === null || hx === null || hz === null) continue;
-          const g = Math.hypot(hx - h, hz - h);
-          if (g > 1.6 && g < 2.5) return { x, z, uphill: Math.atan2(-(hx - h), -(hz - h)) };
-        }
-      }
-      return null;
-    }, null);
-    if (steep) {
+    const cliff = await findSlope(page, ['alpine', 'mesa'], 74, 82);
+    if (cliff) {
       // Yaw that faces uphill: forward is (-sin yaw, -cos yaw).
-      const yawUp = ((steep.uphill + Math.PI) * 180) / Math.PI;
-      await place(page, steep.x, steep.z, yawUp);
+      const yawUp = (cliff.uphill * 180) / Math.PI;
+      await place(page, cliff.x, cliff.z, yawUp);
       const slide = await record(page, 1500);
       const drop = slide[0].y - slide[slide.length - 1].y;
-      check(drop > 1, 'slides off ground steeper than 45°', `dropped ${drop.toFixed(1)} m in 1.5 s`);
-      await place(page, steep.x, steep.z, yawUp);
-      const climb = await record(page, 1500, ['KeyW']);
-      const gain = Math.max(...climb.map((s) => s.y)) - climb[0].y;
+      check(drop > 1, 'slides off ground steeper than 70°', `dropped ${drop.toFixed(1)} m in 1.5 s (slope ${cliff.deg.toFixed(0)}°)`);
+      await place(page, cliff.x, cliff.z, yawUp);
+      const up = await record(page, 1500, ['KeyW']);
+      const gain = Math.max(...up.map((s) => s.y)) - up[0].y;
       check(gain < 0.5, 'cannot walk up it', `highest point ${gain.toFixed(2)} m above the start`);
     } else {
-      check(false, 'slides off ground steeper than 45°', 'no steep slope found');
+      check(false, 'slides off ground steeper than 70°', 'no slope over 70° found');
     }
 
     // --- deep water: float, dive, come back up ---

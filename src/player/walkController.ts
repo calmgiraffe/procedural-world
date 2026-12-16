@@ -18,8 +18,12 @@ const GROUND_ACCEL = 45;
 const AIR_ACCEL = 6;
 const WATER_ACCEL = 10;
 const MAX_FALL_SPEED = 55;
-/** Steepest walkable ground (1 - normal.y; 0.29 is 45 degrees). */
-const MAX_WALK_SLOPE = 0.29;
+/** Ground steeper than this (rise over run, 40 degrees) slows walking uphill. */
+const SCRAMBLE_SLOPE = Math.tan((40 * Math.PI) / 180);
+/** Steepest walkable ground (rise over run, 70 degrees); steeper slides you off. */
+const MAX_WALK_SLOPE = Math.tan((70 * Math.PI) / 180);
+/** Share of the uphill speed left at the steepest walkable ground (linear in angle from 40 degrees). */
+const SCRAMBLE_MIN_SPEED = 0.1;
 /** While grounded, the feet follow the ground down drops up to this per step. */
 const SNAP_DOWN = 0.25;
 /** Velocity lost per second while sliding down ground too steep to stand on. */
@@ -126,8 +130,9 @@ export class WalkController {
     const e = 0.4;
     const gx = ((world.groundHeight(eye.x + e, eye.z) ?? ground) - (world.groundHeight(eye.x - e, eye.z) ?? ground)) / (2 * e);
     const gz = ((world.groundHeight(eye.x, eye.z + e) ?? ground) - (world.groundHeight(eye.x, eye.z - e) ?? ground)) / (2 * e);
-    const slope = 1 - 1 / Math.sqrt(1 + gx * gx + gz * gz);
-    const steep = slope > MAX_WALK_SLOPE;
+    const gl = Math.hypot(gx, gz);
+    const scramble = gl > SCRAMBLE_SLOPE;
+    const steep = gl > MAX_WALK_SLOPE;
 
     // --- horizontal ---
     let wx = this.wish.x;
@@ -141,15 +146,21 @@ export class WalkController {
       // Wading slows you down the deeper it gets.
       speed *= 1 - 0.5 * Math.min(1, depth / SWIM_DEPTH);
     }
-    if (this.grounded && steep) {
-      // No walking up ground that is too steep: drop the uphill part.
-      const gl = Math.hypot(gx, gz);
+    if (this.grounded && scramble) {
+      // Steep ground: the uphill part of the motion slows with the angle (no
+      // sprinting up), down to nothing past the steepest walkable slope.
+      // Across and down the slope stays at full speed.
       const up = (wx * gx + wz * gz) / gl;
       if (up > 0) {
-        wx -= (up * gx) / gl;
-        wz -= (up * gz) / gl;
+        let keep = 0;
+        if (!steep) {
+          const t = (Math.atan(gl) - Math.atan(SCRAMBLE_SLOPE)) / (Math.atan(MAX_WALK_SLOPE) - Math.atan(SCRAMBLE_SLOPE));
+          keep = ((1 - (1 - SCRAMBLE_MIN_SPEED) * t) * Math.min(speed, WALK_SPEED)) / speed;
+        }
+        wx -= ((1 - keep) * up * gx) / gl;
+        wz -= ((1 - keep) * up * gz) / gl;
       }
-      accel = AIR_ACCEL;
+      if (steep) accel = AIR_ACCEL;
     }
     const tx = wx * speed - v.x;
     const tz = wz * speed - v.z;
@@ -172,7 +183,7 @@ export class WalkController {
       v.y = Math.max(-4, Math.min(4, v.y + ay * h));
       this.grounded = false;
     } else {
-      if (this.jumpQueued && this.grounded && !steep) {
+      if (this.jumpQueued && this.grounded && !scramble) {
         v.y = JUMP_SPEED;
         this.grounded = false;
         this.jumpQueued = false;
