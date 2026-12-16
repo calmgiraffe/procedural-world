@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** D1 island site plan (towns and lone buildings), layouts, pads and loot-spot data · D2 building generator · D3 decay, props and collision
+- [ ] **D. Towns and loot spots:** D1 island site plan, layouts and loot-spot data (pure) · D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 
@@ -107,19 +107,31 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Heights don't depend on evaluation order and differ between seeds.
   - `npm run verify` as always. Walktest, perf and all existing presets keep running on the infinite world (`island=0`), because their searches need alpine peaks, marsh and rainforest, which a small island may not have.
   - Screenshots at 1024x576: `island-aerial` and `island-low`, with `--query=island=2000`.
-- **D. Towns and loot spots** (draft revised 2026-12-15 for the island; still to be agreed)
-  - Tests:
-    - site counts per kind fall in the loot table's ranges (scaled by island area), for 3 seeds and sizes of 2 and 3 km
-    - spacing: towns and villages ≥ 400 m apart, lone buildings ≥ 120 m from everything
-    - no site in alpine, marsh or ocean; tundra only hamlets and lone buildings
-    - building counts match each size class
-    - footprints are flat
-    - buildings face the street
-    - every building has ≥ 1 loot spot; spots lie inside its footprint and on its floor; tiers follow the site kind
-    - the plan is deterministic and the same in any worker
-  - Walktest: a wall blocks walking.
-  - Perf: frame time at street level in the busiest town (report p50/p99).
-  - Screenshots: street-level and aerial views of each town size, plus a desert town and a forest town.
+- **D. Towns and loot spots** (**agreed 2026-12-15**). Unit tests use seeds 12345, 777 and 31337 at island sizes of 2 and 3 km. Thresholds are fixed: if a check fails, the code changes, not the check.
+  - **D1: site plan, layouts and loot spots** (pure, Node tests in `tests/towns.test.ts`)
+    - Every seed and size gets site counts in the loot table's ranges, scaled by island area. There is no seed where the plan comes up short.
+    - Spacing: towns and villages ≥ 400 m apart; lone buildings ≥ 120 m from everything.
+    - No site in alpine, marsh or ocean; tundra gets only hamlets and lone buildings.
+    - At least one village or hamlet near the coast.
+    - Building counts match each size class.
+    - No site needs more than 3 m of cut or fill to level its pad.
+    - Buildings face the street, and each has a door on its street side with a clear path from the street.
+    - Footprints don't overlap each other or the streets.
+    - Every building has ≥ 1 loot spot. Spots are inside its walls on the ground floor, clear of furniture, and their tiers follow the site kind.
+    - Determinism: same plan in any evaluation order and in any worker; different seeds give different plans.
+  - **D2: pads and building geometry**
+    - Seam test: a chunk pair split by a pad stays bit-identical, and a wider erosion margin changes nothing.
+    - Terrain under each footprint is flat after the pad (spread ≤ 0.05 m), and pads only change terrain inside their bounds.
+    - No plant or grass blade inside a footprint or on a street (overgrowth excepted, once D4 adds it).
+    - Buildings are one draw call per chunk, and their shaders compile at start-up (covered by `npm run verify`).
+    - Screenshots at 1024x576: 1 town aerial and 1 street-level view.
+  - **D3: walls, doorways and walking**
+    - Walktest: a wall blocks walking; walking through a doorway gets you inside; every loot spot of a sampled town can be reached on foot from the street.
+    - Walktest: upper floors are sealed (no way up).
+  - **D4: decay, props, tint and perf**
+    - A new perf `town` phase at street level in the large town. Unthrottled p50 ≤ the `ground` baseline + 15%. The vsync gate is unchanged (p99 ≤ 18 ms, no frame over 25 ms, no long tasks, no mid-game shader compiles).
+    - Screenshots at 1024x576: street-level and aerial views of each size class, plus a desert town and a forest town.
+  - Scripts for D use `--query=island=2000`.
 - **E. Landmarks**
   - Tests: each placement rule holds; every landmark is reachable by its branch road where planned.
   - Screenshots: 1 per landmark.
@@ -353,8 +365,8 @@ _(Each step adds what was decided or changed, with the date.)_
   - **Infinite world unchanged:** the island factors multiply by exactly 1 there, and the golden-hash test proves the output is bit-identical.
   - **Scripts:** `worldQuery()` in `scripts/browser.ts` adds `island=0` unless `--query` sets an island, so walktest, perf and the existing presets still test the infinite world.
   - **For later stages:**
-    - One region plan can cover the whole island, which removes the region gates and the edge rules from D1 (see the 750 m question raised before D1).
-    - Town rules should be reconsidered for a 2 km map. 1.5 km spacing would leave room for only 1–2 towns.
+    - One region plan can cover the whole island, which removes the region gates and the edge rules from D1.
+    - Town rules should be reconsidered for a 2 km map. 1.5 km spacing would leave room for only 1–2 towns. **Decided 2026-12-15:** towns and villages are ≥ 400 m apart (not 750 m). About 2.2 km² of land has to fit 4–6 sites outside alpine, marsh and steep ground. At 750 m only 3–4 fit even on flat ground; at 400 m they fit with room to choose good sites.
   - Verify passed: 46 unit tests, the walktest, and the perf gate with p99 16.8 ms in every phase, 0 long tasks and no mid-game shader compiles.
 
 ## Context
@@ -495,8 +507,6 @@ Files that change:
 
 - **Loot spread** (the reason for the site mix):
 
-  | Kind | Count (2 km island) | Loot | Role |
-  |---|---|---|---|
   | Kind | Count (2 km island) | Loot amount | Top-tier odds | Role |
   |---|---|---|---|---|
   | Large town | 1 | most, spread over every building | best | the most fights; landing first wins one house, not the town |
@@ -512,7 +522,7 @@ Files that change:
   - The gap between tiers should stay small enough that a basic weapon can still win a fight. That is tuned in the combat stage.
 - **Island plan:** one pure plan per (seed, island size), computed once in a worker from Layer 0 and broadcast. It is the same Layer 1 idea as the region plan, with the island as its single region.
 - **Sites:**
-  - Ground must be flat: under 6% slope across the footprint.
+  - Ground should be flat: sites are scored by slope (under 6% is best), and the best-scoring sites are picked rather than hard-rejecting, so every seed gets its full count. The pad levels the ground, with at most 3 m of cut or fill (decided 2026-12-15).
   - Never in alpine, marsh or ocean, or on steep ground. Tundra gets hamlets and lone buildings only. (The original "never tundra" rule had no reason behind it, and tundra is the flattest biome.)
   - Towns and villages are at least 400 m apart; lone buildings are at least 120 m from each other and from any town.
   - At least one village or hamlet sits near the coast, so drops vary.
@@ -520,7 +530,7 @@ Files that change:
 - **Sizes:** hamlet 4–6 buildings, village 10–20, town 25–40 with a square.
 - **Loot spots (data only in D):** every building records where loot can go: floor points by the walls, shelves and counters, each a position and a tier (from the site kind). Which items spawn there belongs to a later loot stage, once weapons exist.
 - **Layout:**
-  - The main-street axis follows the flattest direction, and roads route to the street ends.
+  - The main-street axis follows the flattest direction. Until stage C exists, the main street is a levelled strip inside the town's pad; C later routes roads to the street ends.
   - Lots line both sides, with buildings facing the street.
   - Towns get 1–3 perpendicular side streets.
   - The square holds the church, store, school, gas station and water tower.
@@ -544,7 +554,7 @@ Files that change:
   - Props are instanced: fences, cars, poles.
   - Back faces are dark, so broken windows show a dark interior.
 - **Terrain:** pads under streets and lots; vegetation and grass suppressed there, except overgrowth.
-- **Walking:** building footprints are solid boxes (buildings can't be entered). Streets and porches set the footstep surface.
+- **Walking (decided 2026-12-15):** ground floors can be entered through open doorways; upper floors are sealed, with no stairs. Walls are thin wall segments in `WalkWorld` collision (today it knows only circles), and the floor is the pad under the building. Streets and porches set the footstep surface.
 
 ### E. Landmarks
 Placement is deterministic per region. Each type appears at most once per region, and only by seeded chance:
@@ -631,5 +641,5 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
 ## 5. Decisions I'm assuming
 - Region size is 8 km. Towns and landmarks stay at least 400 m inside region edges. Roads cross region borders only at gates.
 - Lakes form where rivers dead-end and behind dams. They are flat water at altitude, reflecting the sky but not the terrain (no mirror pass).
-- Buildings are closed shells you can't enter.
+- Buildings' ground floors can be entered; upper floors are sealed (changed 2026-12-15 for the battle royale).
 - Existing presets, tests and the HUD are updated to the new biome names. Everything else from Stages 1–9 stays unchanged.
