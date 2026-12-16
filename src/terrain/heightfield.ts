@@ -179,6 +179,7 @@ export class TerrainShape {
   private readonly node = new Float64Array(FIELD_COUNT);
   private readonly lerped = new Float64Array(FIELD_COUNT);
   private readonly baseLerped = new Float64Array(FIELD_COUNT);
+  private readonly nodeFields = new Float64Array(FIELD_COUNT);
   private readonly regionScratch = new Float64Array(REGION_BIOME_COUNT);
   private readonly shapeScratch = new Float64Array(REGION_BIOME_COUNT);
 
@@ -408,6 +409,17 @@ export class TerrainShape {
   heightAt(x: number, z: number): number {
     const f = this.pointFields(x, z, true, this.lerped);
     return this.compose(x, z, f, true);
+  }
+
+  /**
+   * Height at coarse node (gx, gz), at world (gx, gz) × 16 m: exactly what
+   * fillHeights and heightAt give there (interpolating with weight 0 returns
+   * the node's fields), for a quarter of heightAt's work. Planning grids use it.
+   */
+  heightAtNode(gx: number, gz: number): number {
+    const f = this.nodeFields;
+    this.coarseFields(gx * COARSE_SIZE, gz * COARSE_SIZE, f, true);
+    return this.compose(gx * COARSE_SIZE, gz * COARSE_SIZE, f, true);
   }
 
   /** Height without biome modifiers (what region cells are classified from). */

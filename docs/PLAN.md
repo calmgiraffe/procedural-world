@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** D1 island site plan, layouts and loot-spot data (pure) · D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
+- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · D2 pads and building geometry · D3 walls, doorways and walking collision · D4 decay, props, biome tint and the town perf phase
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 
@@ -113,7 +113,7 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Spacing: towns and villages ≥ 400 m apart; lone buildings ≥ 120 m from everything.
     - No site in alpine, marsh or ocean; tundra gets only hamlets and lone buildings.
     - At least one village or hamlet near the coast.
-    - Building counts match each size class.
+    - Building counts match each size class. Towns on islands under 2 km may be smaller: at least 15 buildings at 1 km, rising linearly to 25 at 2 km (decided 2026-12-15, so small islands can still have a town).
     - No site needs more than 3 m of cut or fill to level its pad.
     - Buildings face the street, and each has a door on its street side with a clear path from the street.
     - Footprints don't overlap each other or the streets.
@@ -368,6 +368,72 @@ _(Each step adds what was decided or changed, with the date.)_
     - One region plan can cover the whole island, which removes the region gates and the edge rules from D1.
     - Town rules should be reconsidered for a 2 km map. 1.5 km spacing would leave room for only 1–2 towns. **Decided 2026-12-15:** towns and villages are ≥ 400 m apart (not 750 m). About 2.2 km² of land has to fit 4–6 sites outside alpine, marsh and steep ground. At 750 m only 3–4 fit even on flat ground; at 400 m they fit with room to choose good sites.
   - Verify passed: 46 unit tests, the walktest, and the perf gate with p99 16.8 ms in every phase, 0 long tasks and no mid-game shader compiles.
+- **2026-12-15, D1: island site plan, layouts and loot spots** (pure, in `src/world/`; tests in `tests/towns.test.ts`). Data only: nothing is drawn yet.
+  - **Plan:** `planIsland(shape)` reads only Layer 0 (heights before erosion, region biomes, temperature), in one fixed order.
+    - Time in Node: 160–210 ms for a 2 km island, 330–410 ms for 3 km.
+    - JSON size: 89–97 KB for 2 km, 190–247 KB for 3 km.
+    - D2 will compute it in a worker and broadcast it.
+  - **Counts:** the 2 km counts are multiplied by (size / 2 km)². The town count is rounded, the other ranges become [ceil, floor], and every kind gets at least 1. At 3 km that gives 2 towns, 7–11 villages and hamlets, and 23–45 lone buildings. Targets are seeded within the ranges, and about half of the settlements are villages.
+  - **Choosing sites:**
+    - A 16 m planning grid uses the new `TerrainShape.heightAtNode`: exactly the height at a coarse node, for a quarter of `heightAt`'s cost.
+    - Score: mean slope + 1.5 × the unusable share (+ 1.5 × the tundra share for towns and villages), plus a little seeded jitter, over a window per site kind.
+    - Unusable ground: below 1.5 m, any marsh weight, or within 10 m and 0.5 °C of the alpine overlay.
+    - Before laying out a settlement, a cheap grid check needs a straight run as long as the main street's minimum, rising at most 22% per 8 m step.
+    - Each site tries 4 street directions: the two with the longest runs, then each reversed.
+    - Order: towns, then one coastal village (else a hamlet), then the other villages (a village that fits nowhere becomes a hamlet), hamlets, and lone buildings.
+  - **Spacing:**
+    - The 400 m rule applies between all settlements, hamlets included. Anything belonging to two different settlements also stays 40 m apart.
+    - Lone buildings keep 120 m from every footprint, street and structure of every other site, measured between rectangles.
+  - **Coast:** the coastal settlement has a building within 88 m of a sea node (the check allows 100 m). Its candidates need the sea within 110 m of the centre for a village, or 72 m for a hamlet. Without that filter the planner tried up to 120 hamlets.
+  - **Layouts:**
+    - The main street's length is seeded per size class, then trimmed to the longest run through the centre whose 8 m intervals all pass: grade ≤ 15%, ≤ 2.5 m of cut or fill, valid ground. The limit is 15%, not stage C's 12%, because hill towns needed it; walking handles 45°.
+    - **Town square:** 48 × 30–36 m beside the main street, or 40 × 24–28 m where that doesn't fit.
+      - Along the street it follows the main street's profile. Across, it tilts with the ground (at most 10%) and meets the main street at its height.
+      - Without the tilt, squares failed on most hillsides.
+    - Around the square: the church behind it, the store and school at its ends, and the gas kiosk across the main street. The kiosk has a canopy with 4 pillars and 2 pumps. A water tower stands nearby.
+    - Side streets (1–3 for towns, 0–1 for villages) start at the main street's edge, at its height.
+    - Lots fill both sides of every street. The target count is kept by distance from the centre along the streets, and streets are trimmed to the doors that remain.
+  - **Fallback town** (`Site.plain`; decided 2026-12-15 that every island gets its towns):
+    - It is used where no site fits the full town within 60 sites.
+    - Up to 2,000 more sites are then tried (on small islands, every candidate; about 1 s at worst), with a main street of ≥ 96 m and 2–4 side streets.
+    - The square is optional. Without one, the church, store, school, gas station and water tower go along the main street wherever each fits.
+    - 1 of 260 seeds at 2–3 km needs it: seed 1161, which still got its square.
+  - **Pads:**
+    - The floor is the middle of the terrain range under the footprint, porch and a 1 m apron. It is clamped so the yard from the street rises at most 0.35 m per m, and the building is rejected if its pad needs more than 2.5 m of cut or fill.
+    - Worst on the test plans: 2.42 m under buildings, 1.87 m under streets.
+    - Erosion moves gentle ground by ≤ 0.7 m at p99 (1.9 m worst in 14 chunks). The 2.5 m limit therefore leaves room under the agreed 3 m once D2 applies pads after erosion.
+    - The test measures cut and fill at the 2 m terrain samples, which are what a pad changes; the drawn ground is flat between them. It first also sampled pad corners off that grid, and one corner in seed 1161 read 3.05 m.
+  - **How the agreed checks are read:**
+    - No alpine, marsh or ocean: zero weight of each at every 4 m point of every footprint and structure, and every 8 m point of every street.
+    - Tundra: never the dominant region biome at the centre or corners of a town or village building.
+    - Near the coast: a building within 100 m of a point below sea level.
+    - Clear path: a strip as wide as the door plus the player's radius on each side, from the door to the street (4 m of yard for lone buildings). It crosses no other footprint and no pump, pillar or leg, and its rise is walkable.
+    - Clear of furniture: floor spots are ≥ 0.4 m from every piece. Surface spots lie on top of a shelf, counter, table, desk, pew, altar or hay stack.
+  - **Buildings:**
+    - 10 kinds: house, cottage, shop, church, store, school, gas kiosk, farmhouse, barn and cabin.
+    - The water tower and the gas canopy are structures, not buildings: no walls, door or loot.
+  - **Furniture and loot:**
+    - Furniture stands against a wall or at least 0.95 m from walls and other pieces, so there are no slivers. Inside the door, 1.8 m stays clear.
+    - About 1 loot spot per 22 m² of floor (1–10 per building), alternating between floor and surfaces, at least 1.2 m apart.
+    - Every spot can be reached from the door: a 0.2 m flood fill with the player's 0.35 m radius, re-checked independently in the test at 0.1 m.
+    - Profiles (`loot.ts`): spawn chance 0.7 for the town, 0.6 for villages and hamlets, 0.5 for lone buildings. Top-tier odds 10%, 6% and 3%; landmarks (stage E) 15%.
+  - **Ground cache:** settlement attempts copy Layer 0 out of 64 m tiles that are computed once. The values are pure, so plans are bit-identical with or without the cache. It made the many attempts on rugged islands affordable.
+  - **Sweeps beyond the test seeds:** 200 seeds at 2 km, 60 at 3 km and 30 at 1.5 km. Every island got all its sites. Slowest plan: 354 ms at 2 km, 496 ms at 3 km.
+  - **Small islands** (decided 2026-12-15): a town's building minimum is `townMinimum(size)`: 25 from 2 km up, falling linearly to 15 at 1 km (20 at 1.5 km). At 25, 13 of 60 1 km islands had no town.
+    - Sweeps with it: 30 seeds at 1.25 km and 30 at 1.5 km, all complete.
+    - At 1 km, 3 of 60 still fall short. Seeds 19 and 40 have no room for 15 buildings anywhere: the best layouts reached 3 and 8 buildings. On seed 26 the town takes the only room for the one village or hamlet.
+    - **Accepted (decided 2026-12-15):** some 1 km islands have no town, or no village or hamlet. The planner leaves those sites out instead of breaking the rules. Every island from 1.25 km up got all its sites in the sweeps.
+    - 2 km and larger plans are bit-identical to before this change.
+  - **Tests:** 11 new, 57 in all (+3 s).
+    - Plans for 3 seeds × 2 sizes, plus seed 1161 at 2 km and seed 1 at 1 km, which test the fallback town with and without a square. Seed 1's town has 20 buildings: fewer than the full 25, but above the 1 km minimum of 15. The test also pins `townMinimum` at 1, 1.5, 2 and 3 km.
+    - Checks beyond the agreement:
+      - street grade ≤ 15%
+      - square tilt ≤ 10%, and its seam with the main street
+      - the full town's square, civic buildings, water tower and side street
+      - one canopy per kiosk
+      - every loot spot reachable from the door (2 km plans and smaller)
+    - 14 deliberate breakages of the planner were each caught by the intended test.
+  - Verify passed (run by you, 2026-12-15).
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:
@@ -527,7 +593,7 @@ Files that change:
   - Towns and villages are at least 400 m apart; lone buildings are at least 120 m from each other and from any town.
   - At least one village or hamlet sits near the coast, so drops vary.
   - Sites score higher near rivers (150–600 m) or road crossings once B and C exist.
-- **Sizes:** hamlet 4–6 buildings, village 10–20, town 25–40 with a square.
+- **Sizes:** hamlet 4–6 buildings, village 10–20, town 25–40 with a square. On islands under 2 km a town needs only 15 buildings at 1 km, rising linearly to 25 at 2 km. Where an island is too rugged for the full town, a fallback town drops the extras (decided 2026-12-15; see the D1 log).
 - **Loot spots (data only in D):** every building records where loot can go: floor points by the walls, shelves and counters, each a position and a tier (from the site kind). Which items spawn there belongs to a later loot stage, once weapons exist.
 - **Layout:**
   - The main-street axis follows the flattest direction. Until stage C exists, the main street is a levelled strip inside the town's pad; C later routes roads to the street ends.
