@@ -71,8 +71,15 @@ void main() {
     tintT = t - float(variant);
   }
   vec3 origin = (modelMatrix * vec4(iPosScale.xyz, 1.0)).xyz;
+  float dist = distance(origin, uViewPos);
   float fade;
-  if (!vegSelect(uRanges[species], distance(origin, uViewPos), fade)) {
+  bool drawn = vegSelect(uRanges[species], dist, fade);
+#if defined(DEPTH_ONLY) && VEG_LOD == 1
+  // Simplified models leave the shadow pass past SIMPLE_SHADOW_END.
+  drawn = drawn && dist < SIMPLE_SHADOW_END;
+  fade *= vegFade(dist, SIMPLE_SHADOW_END);
+#endif
+  if (!drawn) {
     // Every vertex of the instance lands on one point: nothing is drawn.
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;

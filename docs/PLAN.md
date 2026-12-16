@@ -27,6 +27,7 @@ When something fails:
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
+- [ ] **P. Performance** (added 2026-12-16; you found the app too slow on your MacBook Air M4): ✅ P1 cheaper tree shadows, shorter tree detail range, 2× MSAA
 
 ## Verification per stage (to be agreed before each stage)
 Everything below is **my draft**; we finalise each block together before its stage starts. `npm run verify` always runs as well.
@@ -152,6 +153,17 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Unit tests (`tests/vegetation.test.ts`): models are deterministic and fit their budgets (simplified 48, distant 18 vertices, full detail ≤ 2,400 vertices); a tree's variants differ from each other; variant decoding covers 0, the bucket edges and a tint of 1; the tallest tree at the largest scale fits `MAX_VEGETATION_HEIGHT`; tree scales stay in their new range.
     - Perf: `npm run verify` (vsync gate unchanged), plus unthrottled `ground` and `jungle` p50 ≤ the A4 values + 10%: ground ≤ 12.3 ms (A4 11.2), jungle ≤ 13.5 ms (A4 12.3).
     - Screenshots at 1024x576, before and after: `walk-forest`, `forest-aerial`, `walk-taiga`, `walk-rainforest`.
+
+- **P. Performance** (agreed 2026-12-16: you picked items 2–4 of the proposed list)
+  - The Mac is a fanless MacBook Air M4 that throttles under sustained load, so back-to-back timing runs can't be compared (see the 2026-12-16 log entry). Checks therefore count work rather than time it.
+  - **P1: cheaper tree shadows, shorter detail range, 2× MSAA**
+    - Simplified models (all species) stop casting shadows past 250 m from the camera. They shrink out of the shadow pass over the last 15%, the same fade the main pass uses. A chunk entirely past that range is left out of the shadow pass.
+    - Conifer, broadleaf and jungle full-detail range 120 → 80 m. Other species unchanged.
+    - Default MSAA 4 → 2 (`?msaa=4` still gives the old look).
+    - Numeric: triangles per frame (all passes, from `shots` stats) at `walk-forest`, `forest-aerial`, `walk-taiga` and `walk-rainforest`, before and after, recorded in the log. Each must drop.
+    - Screenshots: the same 4 presets, before and after (shot at the script default, 1600x900).
+    - No new shader programs mid-game (perf gate), and `npm test`.
+    - `npm run verify` (you run it). The vsync gate is unchanged.
 
 ### Later: the battle-royale game (not yet staged)
 Discussed on 2026-12-15. Each becomes a stage with agreed checks before it starts:
@@ -500,6 +512,25 @@ _(Each step adds what was decided or changed, with the date.)_
   - **Screenshots** (1024x576, before and after): `walk-forest`, `forest-aerial`, `walk-taiga`, `walk-rainforest`.
   - **Triangles drawn** (HUD, before → after): walk-forest 2.80 → 3.26 M, walk-taiga 2.79 → 3.24 M, forest-aerial 3.35 → 4.39 M, walk-rainforest 3.17 → 3.22 M. From the air, the detail buffers still hold every tree within 132 m horizontally, so the bigger models cost vertex work there even though the shader drops them.
   - **Perf: failed.** You ran `npm run verify` and reported that performance failed, then accepted it and asked to commit ("performance failed but its fine"). The numbers weren't recorded. Known cost: full-detail trees have 3–6× the triangles they had. If it needs fixing later, the first lever is a shorter full-detail range for trees (now 120 m), then a 3D distance check when filling the detail buffers (helps from the air).
+
+- **2026-12-16, P1: cheaper tree shadows, shorter detail range, 2× MSAA** (you asked "what's causing slow performance", then picked items 2–4 of the proposed list).
+  - **Diagnosis.** The Mac is a MacBook Air M4 (Mac16,12, fanless). Cold, HEAD ran at p50 13.3 / 10.2 / 11.7 / 12.4 / 13.1 ms (hover / coast / ground / jungle / flight, `--unthrottled --seconds=10`), with 7 flight frames over 25 ms. Six back-to-back runs that followed (75% resolution, shadows off, reflections off, vegetation off, MSAA off, and commit 9af4ab8) throttled: worker generation rose from 155 to 715 ms/chunk, and frames pinned at about 33 ms. Runs with features off measured *slower* than the cold baseline, so that A/B is void. Two results held despite the heat: shadows off made jungle 20% faster (9.9 ms), and MSAA off removed the flight's spikes over 25 ms. Likely cause of the slowness you see: sustained throttling, with chunk generation (8 workers on a 4 performance-core chip) a large heat source. Not changed in P1.
+  - **Changes.**
+    - `SIMPLE_SHADOW_END` = 250 m (`species.ts`). In the depth pass, simplified models shrink out over its last 15% (`vegetation.vert.glsl`), and a chunk's simplified mesh stops casting once its nearest point is past it (`vegetation.ts`). Per-mesh `castShadow` changes no program.
+    - Conifer, broadleaf and jungle detail range 120 → 80 m.
+    - MSAA default 4 → 2 (`params.ts`; README updated).
+  - **Triangles per frame** (all passes, `shots` stats, before → after):
+
+    | Preset | Before | After | Change | Draw calls |
+    |---|---|---|---|---|
+    | forest-aerial | 4.33 M | 3.31 M | −24% | 531 → 482 |
+    | walk-forest | 3.31 M | 2.61 M | −21% | 482 → 437 |
+    | walk-rainforest | 3.22 M | 2.60 M | −19% | 542 → 489 |
+    | walk-taiga | 3.24 M | 2.82 M | −13% | 553 → 494 |
+
+    These count only the draws the CPU skips. Instances that the shader drops (past 250 m inside a chunk that still casts) save vertex work that isn't counted.
+  - **Look** (screenshots `p1-before` / `p1-after`): from the air, trees past about 250 m lose their ground shadows. At eye level, trees at 80–120 m show the simplified crowns.
+  - `npm run build` and `npm test` (65) pass. You ran `npm run verify` and it passed (2026-12-16).
 
 ## Context
 The procedural world is finished and runs at 60 FPS at 1440p:

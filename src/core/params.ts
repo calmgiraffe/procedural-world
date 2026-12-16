@@ -88,7 +88,7 @@ export function readParams(search: string): { params: WorldParams; seedWasProvid
         reflections: q.get('reflections') !== '0',
         vegetation: q.get('vegetation') !== '0',
         hdr: q.get('hdr') !== '0',
-        msaa: Math.max(0, Math.min(8, Math.round(parseNumber(q.get('msaa')) ?? 4))),
+        msaa: Math.max(0, Math.min(8, Math.round(parseNumber(q.get('msaa')) ?? 2))),
       },
     },
   };

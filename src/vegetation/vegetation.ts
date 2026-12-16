@@ -45,6 +45,7 @@ import {
   MAX_SIMPLE_DISTANCE,
   MAX_VEGETATION_HEIGHT,
   MIN_DETAIL_DISTANCE,
+  SIMPLE_SHADOW_END,
   SP_BROADLEAF,
   SP_CACTUS,
   SP_CONIFER,
@@ -244,6 +245,7 @@ export class Vegetation {
       SP_JUNGLE,
       TREE_VARIANTS,
       FADE_FRACTION: FADE_FRACTION.toFixed(3),
+      SIMPLE_SHADOW_END: SIMPLE_SHADOW_END.toFixed(1),
     };
     if (depthOnly) defines.DEPTH_ONLY = 1;
     const uniforms: Record<string, IUniform> = { ...this.shared, uTime: this.world.uTime, uModelRow: { value: modelRow } };
@@ -373,6 +375,8 @@ export class Vegetation {
       const fy = Math.max(Math.abs(y - e.minY), Math.abs(y - e.maxY));
       const dMax = Math.sqrt(fx * fx + fy * fy + fz * fz);
       e.simple.visible = dMin < MAX_SIMPLE_DISTANCE && dMax > MIN_DETAIL_DISTANCE;
+      // Toggling castShadow per mesh changes no program (only the light's flag would).
+      e.simple.castShadow = dMin < SIMPLE_SHADOW_END;
       if (e.distant) e.distant.visible = dMin < DISTANT_END && dMax > DISTANT_START;
     }
     const moved = Math.hypot(x - this.fillX, z - this.fillZ);

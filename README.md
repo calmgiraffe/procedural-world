@@ -187,7 +187,7 @@ Every chunk gets a hydraulic pass (simulated water droplets) and a thermal pass 
   - the sun casts shadows through two cascades fitted to the view, about 900 m
   - after sunset the moon takes over as the light, with a hand-over in the dark gap
 - **Fog:** height fog takes its colour from the same sky table in the view direction, so distant terrain fades into the sky at the horizon. The biome under the camera sets its density and a tint on the haze near the horizon (sky and fog alike), eased over about 2 s.
-- **Rendering:** the scene is drawn into a half-float 4× MSAA target and tone-mapped (ACES). Exposure rises at night.
+- **Rendering:** the scene is drawn into a half-float 2× MSAA target (`msaa=N` overrides) and tone-mapped (ACES). Exposure rises at night.
 
 ### 9. Water (`src/water`)
 
