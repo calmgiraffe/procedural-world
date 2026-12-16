@@ -80,7 +80,7 @@ export class ChunkGenerator {
     this.applyTownPads = opts.pads ?? true;
     this.bareHeights = opts.keepBare ? new Float32Array(CHUNK_SAMPLES * CHUNK_SAMPLES) : null;
     for (const site of this.plan?.sites ?? []) {
-      for (const r of [...site.buildings, ...site.structures]) this.townChunks.add(ownerChunk(r.x, r.z).join(','));
+      for (const r of [...site.buildings, ...site.structures, ...site.props]) this.townChunks.add(ownerChunk(r.x, r.z).join(','));
     }
   }
 
@@ -147,7 +147,7 @@ export class ChunkGenerator {
     fillSurface(surface, S, cx * CHUNK_CELLS, cz * CHUNK_CELLS, pads);
     const blocked = pads.length > 0 ? (x: number, z: number, built: number, street: number): boolean => padsBlock(pads, x, z, built, street) : null;
     const vegetation = placeVegetation(this.seed, cx, cz, heights, normals, climate, this.shape.regions, blocked);
-    const town = this.plan && this.townChunks.has(`${cx},${cz}`) ? buildTownMesh(this.plan.sites, cx, cz) : null;
+    const town = this.plan && this.townChunks.has(`${cx},${cz}`) ? buildTownMesh(this.plan.sites, cx, cz, (x, z) => sampleGrid(H, size, cellX0, cellZ0, x, z)) : null;
 
     return {
       cx,
@@ -170,6 +170,24 @@ export class ChunkGenerator {
   get paddedHeights(): { data: Float32Array; size: number; margin: number } {
     return { data: this.work, size: this.size, margin: this.margin };
   }
+}
+
+/** Bilinear height of the padded grid H (size², first cell at cellX0, cellZ0) at world (x, z), clamped to the grid. */
+function sampleGrid(H: Float32Array, size: number, cellX0: number, cellZ0: number, x: number, z: number): number {
+  let fx = x / CELL_SIZE - cellX0;
+  let fz = z / CELL_SIZE - cellZ0;
+  fx = fx < 0 ? 0 : fx > size - 1.001 ? size - 1.001 : fx;
+  fz = fz < 0 ? 0 : fz > size - 1.001 ? size - 1.001 : fz;
+  const i = Math.floor(fx);
+  const j = Math.floor(fz);
+  const tx = fx - i;
+  const tz = fz - j;
+  const k = j * size + i;
+  const h00 = H[k] ?? 0;
+  const h10 = H[k + 1] ?? 0;
+  const h01 = H[k + size] ?? 0;
+  const h11 = H[k + size + 1] ?? 0;
+  return h00 + (h10 - h00) * tx + (h01 - h00) * tz + (h00 - h10 - h01 + h11) * tx * tz;
 }
 
 const regionScratch = new Float64Array(REGION_BIOME_COUNT);

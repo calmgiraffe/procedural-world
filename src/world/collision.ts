@@ -5,7 +5,12 @@
  *
  * Windows are boxes of their own, so one can break: a broken window keeps
  * only its sill (up to the bottom of the opening), which blocks walking but
- * not a jump. Nothing breaks windows yet; `setBroken` is the hook for it.
+ * not a jump. Windows that decay left missing (world/decay.ts) start broken;
+ * `setBroken` is the hook for breaking more.
+ *
+ * Props (world/props.ts) block too: cars, poles and rubble from their known
+ * base; fences, which cross sloping ground, from the ground under the player
+ * (`query`'s `ground`).
  *
  * Upper floors are sealed by construction: walking stands only on terrain,
  * so the player is never above the ground floor except mid-jump.
@@ -14,10 +19,14 @@
  */
 import { type Building, WALL } from './buildings.ts';
 import { localA, localB, type Rect, worldX, worldZ } from './geometry.ts';
+import { WINDOW_INTACT, WINDOW_MISSING, windowState } from './decay.ts';
 import { BACK, FRONT, openings, porchPosts, sides } from './openings.ts';
 import type { Site } from './towns.ts';
 
-/** Floats per stored box: x, z, ax, az, ha, hb, y0, y1, sill (y1 once broken; NaN: can't break). */
+/**
+ * Floats per stored box: x, z, ax, az, ha, hb, y0, y1, sill (y1 once broken;
+ * NaN: can't break). y0 NaN: measured from the ground, y1 its height.
+ */
 const STRIDE = 9;
 /** Floats per box written by `query`: x, z, ax, az, ha, hb, y0, y1. */
 export const BOX_STRIDE = 8;
@@ -43,20 +52,31 @@ export class SiteColliders {
   constructor(sites: readonly Site[]) {
     const boxes: number[] = [];
     const keys: number[] = [];
+    const missing: number[] = [];
     const add = (r: Rect, y0: number, y1: number, sill = Number.NaN, key = -1): void => {
       boxes.push(r.x, r.z, r.ax, r.az, r.ha, r.hb, y0, y1, sill);
       keys.push(key);
     };
     for (const site of sites) {
-      site.buildings.forEach((b, bi) => buildingBoxes(b, (r, y0, y1, sill, w) => add(r, y0, y1, sill, w < 0 ? -1 : windowKey(site.id, bi, w))));
+      site.buildings.forEach((b, bi) =>
+        buildingBoxes(b, (r, y0, y1, sill, w) => {
+          if (w >= 0 && windowState(b, w) === WINDOW_MISSING) missing.push(keys.length);
+          add(r, y0, y1, sill, w < 0 ? -1 : windowKey(site.id, bi, w));
+        }),
+      );
       for (const s of site.structures) {
         const top = s.base + s.height;
         for (const p of s.solids) add(p, s.base - BELOW, p.kind === 'pillar' || p.kind === 'leg' ? top : s.base + p.height);
+      }
+      for (const p of site.props) {
+        if (Number.isNaN(p.base)) add(p, Number.NaN, p.height);
+        else add(p, p.base - BELOW, p.base + p.height + Math.abs(p.tiltA) * p.ha + Math.abs(p.tiltB) * p.hb);
       }
     }
     const n = keys.length;
     this.data = Float64Array.from(boxes);
     this.broken = new Uint8Array(n);
+    for (const i of missing) this.broken[i] = 1;
     this.stamp = new Uint32Array(n);
     keys.forEach((k, i) => {
       if (k >= 0) this.windows.set(k, i);
@@ -91,11 +111,15 @@ export class SiteColliders {
   /**
    * Writes the boxes whose footprint comes within `range` of (x, z) to `out`
    * (BOX_STRIDE floats each, broken windows cut down to their sills) and
-   * returns how many. Allocates nothing once `out` has grown.
+   * returns how many. Boxes measured from the ground (fences) stand on
+   * `ground(x, z)`; without it, or where it is null, they block at every
+   * height. Allocates nothing once `out` has grown.
    */
-  query(x: number, z: number, range: number, out: number[]): number {
+  query(x: number, z: number, range: number, out: number[], ground?: (x: number, z: number) => number | null): number {
     const q = ++this.query_;
     let n = 0;
+    let g = Number.NaN;
+    let looked = false;
     const d = this.data;
     for (let cx = Math.floor((x - range) / CELL); cx <= Math.floor((x + range) / CELL); cx++) {
       for (let cz = Math.floor((z - range) / CELL); cz <= Math.floor((z + range) / CELL); cz++) {
@@ -116,6 +140,14 @@ export class SiteColliders {
           const w = n * BOX_STRIDE;
           for (let j = 0; j < 7; j++) out[w + j] = d[o + j] ?? 0;
           out[w + 7] = this.broken[i] ? (d[o + 8] ?? 0) : (d[o + 7] ?? 0);
+          if (Number.isNaN(d[o + 6] ?? 0)) {
+            if (!looked) {
+              g = ground?.(x, z) ?? Number.NaN;
+              looked = true;
+            }
+            out[w + 6] = Number.isNaN(g) ? -1e9 : g - BELOW;
+            out[w + 7] = Number.isNaN(g) ? 1e9 : g + (d[o + 7] ?? 0);
+          }
           n++;
         }
       }
@@ -246,7 +278,7 @@ export function buildingProbe(b: Building): BuildingProbe {
   let window: (Approach & { id: number }) | null = null;
   for (const k of [2, 3, BACK, FRONT]) {
     const s = sides(b)[k];
-    const o = s ? openings(b, k, s).find((h) => h.ground && !h.door) : undefined;
+    const o = s ? openings(b, k, s).find((h) => h.ground && !h.door && windowState(b, h.window) === WINDOW_INTACT) : undefined;
     if (o) {
       window = { ...facing(b, k, (o.u0 + o.u1) / 2, 1.2), id: o.window };
       break;

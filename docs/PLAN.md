@@ -23,7 +23,7 @@ When something fails:
 - [ ] **B. Rivers and lakes:** B1 region planning in workers and the river graph · B2 carving and seams · B3 water rendering · B4 walking and swimming in fresh water
 - [ ] **C. Roads:** C1 gates, graph and A* · C2 grading overlay and road mask · C3 guardrails, poles and bridges
 - [x] **D0. Island mode** (added 2026-12-15 for the battle-royale direction): ✅ island mask, climate span, size toggle
-- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · ✅ D2b building look pass (added 2026-12-15) · ✅ D3 walls, doorways, breakable-window data and walking collision · D4 decay, props, biome tint and the town perf phase
+- [ ] **D. Towns and loot spots:** ✅ D1 island site plan, layouts and loot-spot data (pure) · ✅ D2 pads and building geometry · ✅ D2b building look pass (added 2026-12-15) · ✅ D3 walls, doorways, breakable-window data and walking collision · ✅ D4 decay, props and biome tint (no perf phase, at your request)
 - [ ] **E. Landmarks:** E1 placement rules · E2 models
 - [ ] **F. Sound:** F1 engine, wind and ambience · F2 positional sources · F3 footsteps and samples
 - [x] **T. Tree look** (added 2026-12-15 at your request, "the trees look kinda shit"): ✅ T1 variants, new crowns, foliage lighting and stand-age sizes (perf check failed, accepted by you)
@@ -139,9 +139,9 @@ Everything below is **my draft**; we finalise each block together before its sta
     - Walktest: a wall blocks walking; walking through a doorway gets you inside; a ground-floor window blocks walking.
     - Walktest: upper floors are sealed (no way up).
     - Unit test (moved from the walktest, to keep it fast): a flood fill through the collision boxes reaches every loot spot of the 2 km town (seed 12345) from the street side of its door; a broken window keeps only its sill, and mending restores it.
-  - **D4: decay, props, tint and perf**
-    - A new perf `town` phase at street level in the large town. Unthrottled p50 ≤ the `ground` baseline + 15%. The vsync gate is unchanged (p99 ≤ 18 ms, no frame over 25 ms, no long tasks, no mid-game shader compiles).
-    - Screenshots at 1024x576: street-level and aerial views of each size class, plus a desert town and a forest town.
+  - **D4: decay, props, tint** (agreed 2026-12-16: no perf `town` phase, "it's kinda pointless"; broken windows are missing windows)
+    - Unit test (`tests/decay.test.ts`): every decay level occurs; missing ground-floor windows exist as window boxes; props keep off footprints, door paths, structures, each other, and fences off the streets; cars and fences block walking.
+    - Screenshots: `town-aerial`, `town-street` and `roof-hole`. The vsync perf gate in `npm run verify` is unchanged.
   - Scripts for D use `--query=island=2000`.
 - **E. Landmarks**
   - Tests: each placement rule holds; every landmark is reachable by its branch road where planned.
@@ -983,3 +983,18 @@ After each stage: `npm run build` (no type errors), `npm test`, and `npm run sho
   - Ground-floor glass is now drawn as a second, transparent draw per chunk over the same buffers (`TownMeshData.glassStart` splits the index buffer; `GLASS_PASS` in `building.frag.glsl`). Alpha is about 0.22–0.38, rising towards 1 at grazing angles; curtained panes are 0.85. It casts no shadow, so sun falls into rooms. Upper-floor glass stays opaque, because those floors have nothing behind them.
   - While walking, the near plane comes from `walkNearPlane(fov, aspect)` (about 0.19 m at 16:9) so its corners stay inside the 0.35 m collision radius; flying keeps 0.3 m. It costs about half the distant depth precision while walking.
   - `npm run verify` passes.
+
+- **2026-12-16, steep slopes are a slow scramble** (you asked: walk up steeper than 45°, slowly, but not up walls).
+  - Up to 40° walking is unchanged. From 40° to 70° only the uphill part of the motion slows, linearly in angle from 100% at 40° to 10% at 70°, and never faster than walking speed (no sprinting up). Walking across or down the slope stays at full speed. No jumping on ground over 40°. You can stand still in this band without sliding.
+  - Over 70°: as before over 45°, you can't walk up and you slide off.
+  - Walktest: the slope checks now search for slopes that hold for 6 m uphill. New checks: stands still on a 50° slope, and walks up it slowly (3.09 m/s, expected about 3.15). The 70° check replaces the 45° one. The old check faced downhill (a yaw sign error), so its "cannot walk up it" never tested the uphill direction. That is fixed.
+  - `npm run walktest` passes.
+
+- **2026-12-16, D4: decay, props and biome tint.**
+  - **Decay** (`world/decay.ts`, pure, from each building's `variant`, so nothing new is stored): levels 0–3 (kept, worn, damaged, ruined) at 30/35/23/12%. By level, windows are missing (12/30/55%) or boarded (5/14/22%). Paint fades and gets grimier, ivy climbs the walls (shader), shutters drop off, and ruins lose some door leaves and get rubble heaps against their walls.
+  - **Missing windows** (your call: "broken" means missing, so players can later crawl through): no glass. On the ground floor the collision box starts broken (cut to the sill, which can be jumped). Upper ones show a dark backing. Boarded windows keep blocking.
+  - **Roof holes** (made bigger at your request, so skydivers can drop into a house): one big hole per slope on worn and worse one-storey gable and gambrel roofs (16–48% of the ridge, 35–75% of the slope). The attic floor and the ceiling are open below, with a few rafters 1.5 m apart. Walking has no roof collision, so a player falling onto any roof already lands in the room. Two-storey and hip roofs get no holes.
+  - **Biome tint:** desert and mesa sites are sun-bleached (at mesh build). **Moss in forests was tried and removed at your request.**
+  - **Props** (`world/props.ts`, placed in the plan after the roads, `Site.props`): cars parked along main and side streets (rusting, some askew, some with flat tyres), utility poles every 30 m along main streets with sagging wires, picket or post-and-rail fences around about half the house yards (leaning and gappy on decayed houses), and rubble. They're merged into each chunk's town mesh, as stage G plans (not instanced). Cars and poles stand on the exact street surface. Fences cross sloping yards, so the worker samples the chunk's ground for them, and their collision is measured from the ground under the player.
+  - No new shader programs. Seed 12345 at 2 km: decay levels 19/30/12/8, 120 missing ground-floor windows, 18 cars, 10 poles, 66 fence segments, 19 rubble heaps. The busiest chunk has 44k triangles.
+  - `npm run build` and `npm test` (67) pass.

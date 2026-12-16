@@ -7,6 +7,7 @@ import './island.test.ts';
 import './towns.test.ts';
 import './pads.test.ts';
 import './collision.test.ts';
+import './decay.test.ts';
 // Road tests are off while town and road generation is being redone (2026-12-16).
 // import './roads.test.ts';
 

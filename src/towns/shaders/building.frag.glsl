@@ -32,6 +32,14 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+// Smooth value noise.
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 // A thin dark line at the end of each period of coordinate t, faded out
 // where the pattern gets finer than a pixel.
 float grooves(float t, float width) {
@@ -50,8 +58,10 @@ void main() {
   float above = vInfo.x;
   float u = vInfo.y;
   float y = vWorldPos.y;
-  // Per building: an offset for its pattern hashes.
-  float off = (vSeed * 0.5 + 0.5) * 97.0;
+  // Look bits (lookBits in buildingMesh.ts): pattern seed, decay level.
+  float bits = floor(vSeed * 127.0 + 0.5);
+  float off = mod(bits, 16.0) * 6.1;
+  float decay = mod(floor(bits / 16.0), 4.0);
   float gloss = 0.0;
   bool glass = m > 4.5 && m < 5.5;
   // Painted look: the patterns below are kept only as faint broad hints.
@@ -99,6 +109,18 @@ void main() {
     // lighter up high.
     float corner = 1.0 - smoothstep(0.0, 0.9, min(vInfo.z, vInfo.w));
     albedo *= mix(0.72, 1.04, smoothstep(0.0, 3.5, above)) * (1.0 - 0.18 * corner);
+    // Decay: grime and greyer paint.
+    float lum = dot(albedo, vec3(0.3, 0.59, 0.11));
+    albedo = mix(albedo, vec3(lum), 0.08 * decay) * (1.0 - 0.06 * decay);
+    float wallish = 1.0 - abs(N.y);
+    // Ivy up the walls of neglected buildings, from the ground in ragged patches.
+    float n1 = vnoise(vec2(u * 0.9 + off, above * 0.9));
+    float n2 = vnoise(vec2(u * 3.1 - off, above * 3.1));
+    float reach = decay * 0.9 - 0.4;
+    float ivy = wallish * step(0.5, wallish) * smoothstep(0.0, 0.25, reach * (0.3 + 1.1 * n1) - above);
+    ivy *= smoothstep(0.3, 0.45, n2 * 0.6 + n1 * 0.4);
+    vec3 leaf = mix(vec3(0.05, 0.1, 0.035), vec3(0.11, 0.17, 0.05), hash12(floor(vec2(u, above) / 0.14) + off));
+    albedo = mix(albedo, leaf, ivy);
   }
 
   float shadow = 1.0;

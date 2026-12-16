@@ -212,7 +212,7 @@ test('no plant or grass blade inside a footprint or on a street', async () => {
 
 // --- Building meshes --------------------------------------------------------------
 
-test('every building and structure is in exactly one chunk mesh (one draw call per chunk)', async () => {
+test('every building, structure and prop is in exactly one chunk mesh (one draw call per chunk)', async () => {
   const list = await allWorlds();
   let most = 0;
   let sum = 0;
@@ -225,7 +225,7 @@ test('every building and structure is in exactly one chunk mesh (one draw call p
       sum += c.townTris;
     }
     count += total;
-    assert(total === w.things, `${label(w)}: ${total} buildings and structures in meshes, the plan has ${w.things}`);
+    assert(total === w.things, `${label(w)}: ${total} buildings, structures and props in meshes, the plan has ${w.things}`);
   }
-  console.log(`        triangles: ${most} in the busiest chunk, ${(sum / Math.max(1, count)).toFixed(0)} per building or structure`);
+  console.log(`        triangles: ${most} in the busiest chunk, ${(sum / Math.max(1, count)).toFixed(0)} per building, structure or prop`);
 });

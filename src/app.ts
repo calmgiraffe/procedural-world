@@ -98,8 +98,10 @@ export class App {
   private readonly walkWorld: WalkWorld = {
     groundHeight: (x, z) => this.chunks.heightAt(x, z),
     obstacles: (x, z, range, out) => this.vegetation?.obstacles(x, z, range, out) ?? 0,
-    boxes: (x, z, range, out) => this.colliders()?.query(x, z, range, out) ?? 0,
+    boxes: (x, z, range, out) => this.colliders()?.query(x, z, range, out, this.groundAt) ?? 0,
   };
+  /** Ground for fence collision (see SiteColliders.query). */
+  private readonly groundAt = (x: number, z: number): number | null => this.chunks.heightAt(x, z);
   /** Collision boxes of the island plan's sites, built once the plan is known. */
   private siteColliders: { plan: IslandPlan; colliders: SiteColliders } | null = null;
 

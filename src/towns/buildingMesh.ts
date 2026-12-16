@@ -15,17 +15,20 @@
  *    tower's legs, tank and roof.
  *
  * Vertices: chunk-local position (float32); normal (int8 × 4, w = the
- * building's weathering seed); colour (sRGB bytes; alpha = material id, +128
+ * building's packed look bits, see `lookBits`); colour (sRGB bytes; alpha = material id, +128
  * for interior surfaces, which see little of the sky); and info (uint16 × 4,
  * see INFO_*) for the shader's weathering and patterns. Faces are flat (no
  * shared vertices).
  *
  * Pure module (no three).
  */
+import { BIOME_DESERT, BIOME_MESA } from '../biomes/biomes.ts';
 import { CHUNK_SIZE } from '../config.ts';
 import { type Building, type Furniture, WALL } from '../world/buildings.ts';
-import type { Rect } from '../world/geometry.ts';
+import { type DecayLevel, type RoofHole, type WindowState, WINDOW_BOARDED, WINDOW_INTACT, WINDOW_MISSING, decayLevel, roofHoles, windowState } from '../world/decay.ts';
+import { localA, localB, type Rect, worldX, worldZ } from '../world/geometry.ts';
 import { FRONT, type Opening, type Side, openings, porchPosts, sides } from '../world/openings.ts';
+import type { Prop } from '../world/props.ts';
 import type { Site, Structure } from '../world/towns.ts';
 
 export const MAT_PLAIN = 0;
@@ -94,8 +97,11 @@ class MeshBuilder {
   private az = 0;
   /** Floor of the current building (heights in the info attribute are above it). */
   floor = 0;
-  /** Weathering seed of the current building, −127..127. */
+  /** Look bits of the current building or prop (see `lookBits`). */
   seed = 0;
+  /** Ground tilt of the current prop: y rises this much per m along local a and b. */
+  tiltA = 0;
+  tiltB = 0;
   /** While drawing an outer wall: the wall's direction and its corners, in local coordinates. */
   edge: { ta: number; tb: number; lo: number; hi: number } | null = null;
   /** While drawing a glass pane: its random value (0..65534). */
@@ -113,6 +119,8 @@ class MeshBuilder {
     this.fz = r.z - this.oz;
     this.ax = r.ax;
     this.az = r.az;
+    this.tiltA = 0;
+    this.tiltB = 0;
   }
 
   /** A convex polygon (3 or 4 local points) facing local normal n; winding follows n. */
@@ -127,16 +135,18 @@ class MeshBuilder {
     nz /= l;
     const wx: number[] = [];
     const wz: number[] = [];
+    const wy: number[] = [];
     for (const q of p) {
       wx.push(this.fx + q[0] * ax - q[1] * az);
       wz.push(this.fz + q[0] * az + q[1] * ax);
+      wy.push(q[2] + this.tiltA * q[0] + this.tiltB * q[1]);
     }
     // Geometric normal of the first triangle (counter-clockwise faces front).
     const e1x = (wx[1] ?? 0) - (wx[0] ?? 0);
-    const e1y = (p[1]?.[2] ?? 0) - (p[0]?.[2] ?? 0);
+    const e1y = (wy[1] ?? 0) - (wy[0] ?? 0);
     const e1z = (wz[1] ?? 0) - (wz[0] ?? 0);
     const e2x = (wx[2] ?? 0) - (wx[0] ?? 0);
-    const e2y = (p[2]?.[2] ?? 0) - (p[0]?.[2] ?? 0);
+    const e2y = (wy[2] ?? 0) - (wy[0] ?? 0);
     const e2z = (wz[2] ?? 0) - (wz[0] ?? 0);
     const gx = e1y * e2z - e1z * e2y;
     const gy = e1z * e2x - e1x * e2z;
@@ -152,7 +162,7 @@ class MeshBuilder {
     for (let k = 0; k < m; k++) {
       const q = p[k];
       if (!q) continue;
-      const y = q[2];
+      const y = wy[k] ?? q[2];
       this.pos.push(wx[k] ?? 0, y, wz[k] ?? 0);
       this.nrm.push(Math.round(nx * 127), Math.round(ny * 127), Math.round(nz * 127), this.seed);
       this.col.push(c[0], c[1], c[2], mat);
@@ -272,6 +282,10 @@ const TAR: Color = [62, 62, 64];
 const DECK: Color = [128, 102, 76];
 const DARK: Color = [26, 26, 28];
 
+const ATTIC: Color = [92, 74, 58];
+const RAFTER: Color = [104, 82, 60];
+const PLANK: Color = [132, 112, 86];
+
 const SHUTTER: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, ACCENT_GREEN, ACCENT_DARK, ACCENT_CREAM];
 const DOOR: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, [120, 82, 54], ACCENT_GREEN, ACCENT_MUSTARD, ACCENT_DARK];
 const SIGN: readonly Color[] = [ACCENT_RED, ACCENT_BLUE, ACCENT_MUSTARD, ACCENT_CREAM, ACCENT_DARK];
@@ -282,6 +296,25 @@ const CONCRETE: Color = [150, 148, 142];
 function faded(c: Color, k = 0.3): Color {
   const l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
   return [Math.round((c[0] + (l - c[0]) * k) * 0.94), Math.round((c[1] + (l - c[1]) * k) * 0.94), Math.round((c[2] + (l - c[2]) * k) * 0.94)];
+}
+
+/** Biome tint of a site (stage D4): 0 none, 1 sun-bleached (desert and mesa). Moss was tried and dropped. */
+export type Tint = 0 | 1;
+
+export function biomeTint(biome: number): Tint {
+  return biome === BIOME_DESERT || biome === BIOME_MESA ? 1 : 0;
+}
+
+/** The normal's w byte: bits 0–3 a pattern seed, 4–5 the decay level (read by building.frag.glsl). */
+export function lookBits(seed: number, decay: number): number {
+  return (seed & 15) | ((decay & 3) << 4);
+}
+
+/** Sun-bleached: much of the colour gone, towards a pale warm grey. */
+function bleached(c: Color, k = 0.5): Color {
+  const l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+  const t: Color = [Math.min(255, l * 0.9 + 52), Math.min(255, l * 0.86 + 48), Math.min(255, l * 0.8 + 40)];
+  return [Math.round(c[0] + (t[0] - c[0]) * k), Math.round(c[1] + (t[1] - c[1]) * k), Math.round(c[2] + (t[2] - c[2]) * k)];
 }
 
 function pick<T>(list: readonly T[], bits: number): T {
@@ -308,20 +341,33 @@ interface Look {
  * Colours and details of a building, from its seeded variant bits. Walls and
  * roofs are a little sun-faded; accents stay strong so they read.
  */
-function look(b: Building): Look {
+function look(b: Building, tint: Tint = 0): Look {
   const base = baseLook(b);
   const h = mix32(b.variant, 0x9e3779b9);
   const homely = b.kind === 'house' || b.kind === 'cottage' || b.kind === 'farmhouse';
-  return {
+  // Worse kept buildings have more faded paint.
+  const worn = 0.06 * decayLevel(b);
+  const L: Look = {
     ...base,
-    wall: faded(base.wall, 0.15),
-    roof: faded(base.roof, 0.1),
-    trim: faded(base.trim, 0.05),
-    shutters: homely && (h & 3) !== 0 ? faded(pick(SHUTTER, h >>> 2), 0.05) : null,
-    door: faded(pick(DOOR, h >>> 5), 0.05),
-    sign: faded(pick(SIGN, h >>> 8), 0.05),
-    awning: b.kind === 'shop' && ((h >>> 11) & 1) === 1 ? faded(pick(AWNING, h >>> 12), 0.05) : null,
+    wall: faded(base.wall, 0.15 + worn),
+    roof: faded(base.roof, 0.1 + worn),
+    trim: faded(base.trim, 0.05 + worn),
+    shutters: homely && (h & 3) !== 0 ? faded(pick(SHUTTER, h >>> 2), 0.05 + worn) : null,
+    door: faded(pick(DOOR, h >>> 5), 0.05 + worn),
+    sign: faded(pick(SIGN, h >>> 8), 0.05 + worn),
+    awning: b.kind === 'shop' && ((h >>> 11) & 1) === 1 ? faded(pick(AWNING, h >>> 12), 0.05 + worn) : null,
     chimney: (homely || b.kind === 'cabin') && b.roof !== 'flat' && ((h >>> 14) & 3) !== 0,
+  };
+  if (tint !== 1) return L;
+  return {
+    ...L,
+    wall: bleached(L.wall),
+    roof: bleached(L.roof, 0.4),
+    trim: bleached(L.trim, 0.3),
+    shutters: L.shutters ? bleached(L.shutters, 0.35) : null,
+    door: bleached(L.door, 0.35),
+    sign: bleached(L.sign, 0.3),
+    awning: L.awning ? bleached(L.awning, 0.4) : null,
   };
 }
 
@@ -425,9 +471,10 @@ function sideAt(s: Side, u: number, depth: number, y: number): P3 {
  * Jambs and head of an opening, from the face of its frame through the
  * wall; its frame, sill, glass pane and glazing bars; or a door's threshold.
  */
-function reveal(m: MeshBuilder, s: Side, h: Opening, trim: Color, seedBits: number): void {
+function reveal(m: MeshBuilder, s: Side, h: Opening, trim: Color, seedBits: number, state: WindowState = WINDOW_INTACT): void {
   const at = (u: number, depth: number, y: number): P3 => sideAt(s, u, depth, y);
-  const D = h.ground ? WALL : WALL / 2;
+  // A missing upper window shows a dark room: its reveal runs through the wall to a dark backing.
+  const D = h.ground || state === WINDOW_MISSING ? WALL : WALL / 2;
   const o = -FRAME_OUT;
   m.quad(at(h.u0, o, h.y0), at(h.u0, D, h.y0), at(h.u0, D, h.y1), at(h.u0, o, h.y1), [s.ta, s.tb, 0], trim, MAT_PLAIN);
   m.quad(at(h.u1, o, h.y0), at(h.u1, D, h.y0), at(h.u1, D, h.y1), at(h.u1, o, h.y1), [-s.ta, -s.tb, 0], trim, MAT_PLAIN);
@@ -460,6 +507,10 @@ function reveal(m: MeshBuilder, s: Side, h: Opening, trim: Color, seedBits: numb
   m.quad(at(s0, so, sy0), at(s1, so, sy0), at(s1, 0, sy0), at(s0, 0, sy0), [0, 0, -1], trim, MAT_PLAIN);
   m.quad(at(s0, 0, sy0), at(s0, so, sy0), at(s0, so, fy0), at(s0, 0, fy0), [-s.ta, -s.tb, 0], trim, MAT_PLAIN);
   m.quad(at(s1, 0, sy0), at(s1, so, sy0), at(s1, so, fy0), at(s1, 0, fy0), [s.ta, s.tb, 0], trim, MAT_PLAIN);
+  if (state === WINDOW_MISSING) {
+    if (!h.ground) m.quad(at(h.u0, D, h.y0), at(h.u1, D, h.y0), at(h.u1, D, h.y1), at(h.u0, D, h.y1), n, DARK, MAT_PLAIN | MAT_INTERIOR);
+    return;
+  }
   // Glass, with a random value per pane for the shader.
   const g = WALL / 2;
   m.tag = mix32(seedBits, Math.round(h.u0 * 100) * 7919 + Math.round(h.y0 * 100)) % INFO_NONE;
@@ -479,6 +530,28 @@ function reveal(m: MeshBuilder, s: Side, h: Opening, trim: Color, seedBits: numb
   for (let k = 1; k < h.rows; k++) {
     const y = h.y0 + ((h.y1 - h.y0) * k) / h.rows;
     m.quad(at(h.u0, gb, y - BAR / 2), at(h.u1, gb, y - BAR / 2), at(h.u1, gb, y + BAR / 2), at(h.u0, gb, y + BAR / 2), n, trim, MAT_PLAIN);
+  }
+  if (state === WINDOW_BOARDED) boards(m, s, h, seedBits);
+}
+
+/** Planks nailed across a window, a little askew, proud of its frame. */
+function boards(m: MeshBuilder, s: Side, h: Opening, seedBits: number): void {
+  const hh = mix32(seedBits, Math.round(h.u0 * 100) * 31 + Math.round(h.y0 * 100) + 0x6b43);
+  const n = Math.max(2, Math.round((h.y1 - h.y0) / 0.42));
+  const w = 0.16;
+  const out = FRAME_OUT + 0.03;
+  for (let k = 0; k < n; k++) {
+    const yc = h.y0 + ((h.y1 - h.y0) * (k + 0.5)) / n;
+    const skew = ((((hh >>> (k * 4)) & 15) / 15) - 0.5) * 0.24;
+    const c = faded(PLANK, (((hh >>> (k * 3 + 1)) & 7) / 7) * 0.4);
+    const u0 = h.u0 - FRAME - 0.06;
+    const u1 = h.u1 + FRAME + 0.06;
+    const ya = yc - skew;
+    const yb = yc + skew;
+    const p = (u: number, y: number, o: number): P3 => sideAt(s, u, -o, y);
+    m.quad(p(u0, ya - w / 2, out), p(u1, yb - w / 2, out), p(u1, yb + w / 2, out), p(u0, ya + w / 2, out), [s.na, s.nb, 0], c, MAT_BOARDS);
+    m.quad(p(u0, ya + w / 2, 0.02), p(u1, yb + w / 2, 0.02), p(u1, yb + w / 2, out), p(u0, ya + w / 2, out), [0, 0, 1], c, MAT_BOARDS);
+    m.quad(p(u0, ya - w / 2, 0.02), p(u1, yb - w / 2, 0.02), p(u1, yb - w / 2, out), p(u0, ya - w / 2, out), [0, 0, -1], c, MAT_BOARDS);
   }
 }
 
@@ -553,21 +626,158 @@ function gambrel(f: RoofFrame): { knuckle: number; kneeY: number; ridge: number;
   return { knuckle, kneeY, ridge: kneeY + 0.55 * knuckle, low };
 }
 
-/** A sloped roof plane between two edges (p0..p1 at q0, y0) and (p2..p3 at q1, y1), with underside and fascia. */
-function slab(m: MeshBuilder, f: RoofFrame, e0: [number, number, number, number], e1: [number, number, number, number], top: Color, under: Color, mat: number): void {
+/**
+ * A sloped roof plane between two edges (p0..p1 at q0, y0) and (p2..p3 at
+ * q1, y1), with its underside: soffit colour up to `inner` (a fraction from
+ * the first edge, where the wall line is), attic boards beyond it (−1: all
+ * soffit). `holes` (fractions along p and from the first edge) are left open,
+ * with rafters across them.
+ */
+function slab(
+  m: MeshBuilder,
+  f: RoofFrame,
+  e0: [number, number, number, number],
+  e1: [number, number, number, number],
+  top: Color,
+  under: Color,
+  mat: number,
+  holes: readonly RoofHole[] = [],
+  inner = -1,
+): void {
   // e = [pStart, pEnd, q, y]
-  const a0 = rp(f, e0[0], e0[2], e0[3]);
-  const a1 = rp(f, e0[1], e0[2], e0[3]);
-  const b1 = rp(f, e1[1], e1[2], e1[3]);
-  const b0 = rp(f, e1[0], e1[2], e1[3]);
+  const at = (pf: number, t: number): P3 => {
+    const pa = e0[0] + (e0[1] - e0[0]) * pf;
+    const pb = e1[0] + (e1[1] - e1[0]) * pf;
+    return rp(f, pa + (pb - pa) * t, e0[2] + (e1[2] - e0[2]) * t, e0[3] + (e1[3] - e0[3]) * t);
+  };
   const dq = e1[2] - e0[2];
   const dy = e1[3] - e0[3];
   // Upward normal of the plane in (p, q, y): perpendicular to (0, dq, dy).
   const s = dq > 0 ? 1 : -1;
   const n = rn(f, 0, -dy * s, Math.abs(dq));
   const nd = rn(f, 0, dy * s, -Math.abs(dq));
-  m.quad(a0, a1, b1, b0, n, top, mat);
-  m.quad(a0, a1, b1, b0, nd, under, MAT_PLAIN);
+  const piece = (p0: number, p1: number, t0: number, t1: number): void => {
+    m.quad(at(p0, t0), at(p1, t0), at(p1, t1), at(p0, t1), n, top, mat);
+    const cut = inner < 0 ? t1 : Math.max(t0, Math.min(t1, inner));
+    if (cut > t0) m.quad(at(p0, t0), at(p1, t0), at(p1, cut), at(p0, cut), nd, under, MAT_PLAIN);
+    if (t1 > cut) m.quad(at(p0, cut), at(p1, cut), at(p1, t1), at(p0, t1), nd, ATTIC, MAT_BOARDS | MAT_INTERIOR);
+  };
+  if (holes.length === 0) {
+    piece(0, 1, 0, 1);
+    return;
+  }
+  const ps = [0, 1];
+  for (const h of holes) ps.push(h.p0, h.p1);
+  ps.sort((p, q) => p - q);
+  for (let k = 0; k + 1 < ps.length; k++) {
+    const p0 = ps[k] ?? 0;
+    const p1 = ps[k + 1] ?? 1;
+    if (p1 - p0 < 1e-4) continue;
+    const mid = (p0 + p1) / 2;
+    let t = 0;
+    for (const h of holes.filter((o) => o.p0 < mid && mid < o.p1).sort((a, b) => a.t0 - b.t0)) {
+      if (h.t0 > t) piece(p0, p1, t, h.t0);
+      t = Math.max(t, h.t1);
+    }
+    if (t < 1) piece(p0, p1, t, 1);
+  }
+  // A few rafters left across the holes, wide enough apart to drop between.
+  const len = Math.abs(e0[1] - e0[0]);
+  const l = Math.hypot(dq, dy) || 1;
+  const down: P3 = rn(f, 0, (dy * s * 0.1) / l, (-Math.abs(dq) * 0.1) / l);
+  const sink = (p: P3): P3 => [p[0] + down[0], p[1] + down[1], p[2] + down[2]];
+  for (const h of holes) {
+    const count = Math.floor(((h.p1 - h.p0) * len) / 1.5);
+    for (let k = 0; k < count; k++) {
+      const pf = h.p0 + ((h.p1 - h.p0) * (k + 0.5)) / count;
+      beam(m, sink(at(pf, Math.max(0, h.t0 - 0.05))), sink(at(pf, Math.min(1, h.t1 + 0.05))), 0.08, 0.14, RAFTER, MAT_BOARDS);
+    }
+  }
+}
+
+/**
+ * A beam from local point p to q: `w` wide (horizontally, across it) and `h`
+ * tall, without end caps.
+ */
+function beam(m: MeshBuilder, p: P3, q: P3, w: number, h: number, c: Color, mat: number): void {
+  const da = q[0] - p[0];
+  const db = q[1] - p[1];
+  const hl = Math.hypot(da, db);
+  const sa = hl > 1e-6 ? -db / hl : 0;
+  const sb = hl > 1e-6 ? da / hl : 1;
+  const at = (o: P3, u: number, v: number): P3 => [o[0] + sa * u * w * 0.5, o[1] + sb * u * w * 0.5, o[2] + v * h * 0.5];
+  m.quad(at(p, -1, 1), at(q, -1, 1), at(q, 1, 1), at(p, 1, 1), [0, 0, 1], c, mat);
+  m.quad(at(p, -1, -1), at(q, -1, -1), at(q, 1, -1), at(p, 1, -1), [0, 0, -1], c, mat);
+  m.quad(at(p, 1, -1), at(q, 1, -1), at(q, 1, 1), at(p, 1, 1), [sa, sb, 0], c, mat);
+  m.quad(at(p, -1, -1), at(q, -1, -1), at(q, -1, 1), at(p, -1, 1), [-sa, -sb, 0], c, mat);
+}
+
+/** A face's roof holes as fractions of its slab, kept inside the walls (in p) and above them (from t0, the wall line). */
+function slabHoles(b: Building, face: number, t0: number): RoofHole[] {
+  const f = roofFrame(b);
+  const inset = (f.P - 0.4) / (f.P + RAKE);
+  return roofHoles(b, face).map((h) => ({
+    p0: 0.5 + (h.p0 - 0.5) * inset,
+    p1: 0.5 + (h.p1 - 0.5) * inset,
+    t0: t0 + (1 - t0) * h.t0,
+    t1: t0 + (1 - t0) * h.t1,
+  }));
+}
+
+/**
+ * Where the roof holes are, seen from above, as [p0, p1, q0, q1] in the roof
+ * frame and clipped to the room: the attic floor and the ceiling are open
+ * there, so a player can drop through into the room.
+ */
+function openingsBelow(b: Building): [number, number, number, number][] {
+  if (!holed(b)) return [];
+  const f = roofFrame(b);
+  const P = f.P + RAKE;
+  const g = b.roof === 'gambrel' ? gambrel(f) : null;
+  // The slab with the holes: from q = Q0 (t = 0) up to the ridge (t = 1).
+  const Q0 = g ? g.knuckle : f.Q + EAVE;
+  const t0 = g ? 0 : EAVE / (f.Q + EAVE);
+  const Qi = f.Q - WALL;
+  const Pi = f.P - WALL;
+  const out: [number, number, number, number][] = [];
+  for (const face of [0, 1]) {
+    const s = face === 1 ? 1 : -1;
+    for (const h of slabHoles(b, face, t0)) {
+      const p0 = Math.max(-Pi, -P + 2 * P * h.p0);
+      const p1 = Math.min(Pi, -P + 2 * P * h.p1);
+      const qa = s * Q0 * (1 - h.t0);
+      const qb = s * Q0 * (1 - h.t1);
+      const q0 = Math.max(-Qi, Math.min(qa, qb));
+      const q1 = Math.min(Qi, Math.max(qa, qb));
+      if (p1 - p0 > 0.3 && q1 - q0 > 0.3) out.push([p0, p1, q0, q1]);
+    }
+  }
+  return out;
+}
+
+/** A level rectangle in the roof frame at height y, facing n, with rectangular holes. */
+function holedPlane(m: MeshBuilder, f: RoofFrame, P0: number, P1: number, Q0: number, Q1: number, y: number, holes: readonly [number, number, number, number][], n: P3, c: Color, mat: number): void {
+  const ps = [P0, P1];
+  for (const h of holes) ps.push(Math.max(P0, Math.min(P1, h[0])), Math.max(P0, Math.min(P1, h[1])));
+  ps.sort((a, b) => a - b);
+  const piece = (pa: number, pb: number, qa: number, qb: number): void => m.quad(rp(f, pa, qa, y), rp(f, pb, qa, y), rp(f, pb, qb, y), rp(f, pa, qb, y), n, c, mat);
+  for (let k = 0; k + 1 < ps.length; k++) {
+    const pa = ps[k] ?? P0;
+    const pb = ps[k + 1] ?? P1;
+    if (pb - pa < 1e-4) continue;
+    const mid = (pa + pb) / 2;
+    let q = Q0;
+    for (const h of holes.filter((o) => o[0] < mid && mid < o[1]).sort((a, b) => a[2] - b[2])) {
+      if (h[2] > q) piece(pa, pb, q, Math.min(h[2], Q1));
+      q = Math.max(q, h[3]);
+    }
+    if (q < Q1) piece(pa, pb, q, Q1);
+  }
+}
+
+/** True if the roof has holes (decayed gable and gambrel roofs). */
+function holed(b: Building): boolean {
+  return (b.roof === 'gable' || b.roof === 'gambrel') && b.kind !== 'church' && roofHoles(b, 0).length + roofHoles(b, 1).length > 0;
 }
 
 function roofs(m: MeshBuilder, b: Building, L: Look, top: number): void {
@@ -578,12 +788,16 @@ function roofs(m: MeshBuilder, b: Building, L: Look, top: number): void {
     flatRoof(m, b, L, top);
     return;
   }
+  const open = holed(b);
+  const holesOf = (face: number, t0: number): RoofHole[] => (open ? slabHoles(b, face, t0) : []);
+  if (open) attic(m, b, top);
   if (b.roof === 'gable') {
     const Q = f.Q + EAVE;
     const eave = top - b.roofPitch * EAVE;
     const ridge = top + b.roofPitch * f.Q;
     for (const s of [-1, 1]) {
-      slab(m, f, [-P, P, s * Q, eave], [-P, P, 0, ridge], L.roof, soffit, L.roofMat);
+      const tw = EAVE / Q;
+      slab(m, f, [-P, P, s * Q, eave], [-P, P, 0, ridge], L.roof, soffit, L.roofMat, holesOf(s > 0 ? 1 : 0, tw), open ? tw : -1);
       // Eave fascia.
       m.quad(rp(f, -P, s * Q, eave - FASCIA), rp(f, P, s * Q, eave - FASCIA), rp(f, P, s * Q, eave), rp(f, -P, s * Q, eave), rn(f, 0, s, 0), soffit, MAT_PLAIN);
     }
@@ -628,14 +842,44 @@ function roofs(m: MeshBuilder, b: Building, L: Look, top: number): void {
   const knee = top + g.kneeY;
   const ridge = top + g.ridge;
   for (const s of [-1, 1]) {
-    slab(m, f, [-P, P, s * Q, eave], [-P, P, s * g.knuckle, knee], L.roof, soffit, L.roofMat);
-    slab(m, f, [-P, P, s * g.knuckle, knee], [-P, P, 0, ridge], L.roof, soffit, L.roofMat);
+    slab(m, f, [-P, P, s * Q, eave], [-P, P, s * g.knuckle, knee], L.roof, soffit, L.roofMat, [], open ? EAVE / (Q - g.knuckle) : -1);
+    slab(m, f, [-P, P, s * g.knuckle, knee], [-P, P, 0, ridge], L.roof, soffit, L.roofMat, holesOf(s > 0 ? 1 : 0, 0), open ? 0 : -1);
     m.quad(rp(f, -P, s * Q, eave - FASCIA), rp(f, P, s * Q, eave - FASCIA), rp(f, P, s * Q, eave), rp(f, -P, s * Q, eave), rn(f, 0, s, 0), soffit, MAT_PLAIN);
   }
   for (const e of [-1, 1]) {
     const p = e * f.P;
     m.quad(rp(f, p, -f.Q, top), rp(f, p, f.Q, top), rp(f, p, g.knuckle, knee), rp(f, p, -g.knuckle, knee), rn(f, e, 0, 0), L.wall, L.wallMat);
     m.poly([rp(f, p, -g.knuckle, knee), rp(f, p, g.knuckle, knee), rp(f, p, 0, ridge)], rn(f, e, 0, 0), L.wall, L.wallMat);
+  }
+}
+
+/**
+ * Inside the roof, seen through its holes: boards over the top storey, the
+ * inner faces of the end walls, and low knee walls where the slopes meet the
+ * floor.
+ */
+function attic(m: MeshBuilder, b: Building, top: number): void {
+  const f = roofFrame(b);
+  const W = WALL;
+  const mat = MAT_BOARDS | MAT_INTERIOR;
+  const Pi = f.P - W;
+  const Qi = f.Q - W;
+  holedPlane(m, f, -Pi, Pi, -Qi, Qi, top + 0.01, openingsBelow(b), [0, 0, 1], ATTIC, mat);
+  const g = b.roof === 'gambrel' ? gambrel(f) : null;
+  const knee = g ? g.low * W * 0.9 : b.roofPitch * W * 0.9;
+  for (const s of [-1, 1]) {
+    m.quad(rp(f, -Pi, s * Qi, top), rp(f, Pi, s * Qi, top), rp(f, Pi, s * Qi, top + knee), rp(f, -Pi, s * Qi, top + knee), rn(f, 0, -s, 0), ATTIC, mat);
+  }
+  for (const e of [-1, 1]) {
+    const p = e * Pi;
+    const n = rn(f, -e, 0, 0);
+    if (g) {
+      const kq = g.knuckle - W * 0.5;
+      m.quad(rp(f, p, -Qi, top), rp(f, p, Qi, top), rp(f, p, kq, top + g.kneeY - 0.1), rp(f, p, -kq, top + g.kneeY - 0.1), n, PLASTER, mat);
+      m.poly([rp(f, p, -kq, top + g.kneeY - 0.1), rp(f, p, kq, top + g.kneeY - 0.1), rp(f, p, 0, top + g.ridge - 0.15)], n, PLASTER, mat);
+    } else {
+      m.poly([rp(f, p, -Qi, top), rp(f, p, Qi, top), rp(f, p, 0, top + b.roofPitch * f.Q - 0.15)], n, PLASTER, mat);
+    }
   }
 }
 
@@ -683,11 +927,12 @@ const FURNITURE_COLOR: Record<Furniture['kind'], Color> = {
 const CORNER = 0.16;
 const BAND_OUT = 0.035;
 
-function building(m: MeshBuilder, b: Building): void {
+function building(m: MeshBuilder, b: Building, tint: Tint): void {
   m.frame(b);
   m.floor = b.floor;
-  m.seed = (mix32(b.variant, 0x51ed) % 255) - 127;
-  const L = look(b);
+  const level: DecayLevel = decayLevel(b);
+  m.seed = lookBits(mix32(b.variant, 0x51ed), level);
+  const L = look(b, tint);
   const F = b.floor;
   const sh = b.storeyHeight;
   const H = b.storeys * sh;
@@ -719,8 +964,11 @@ function building(m: MeshBuilder, b: Building): void {
     // Inner faces of the ground floor; the side walls run between the front and back walls.
     face(m, s, W, -1, s.u0 + W, s.u1 - W, holes.filter((h) => h.ground), inner);
     for (const h of holes) {
-      reveal(m, s, h, L.trim, b.variant);
-      if (L.shutters && !h.door) shutters(m, s, h, holes, L.shutters);
+      const state = h.door ? WINDOW_INTACT : windowState(b, h.window);
+      reveal(m, s, h, L.trim, b.variant, state);
+      // Damaged buildings have lost some shutters.
+      const lost = level >= 2 && (mix32(b.variant, h.window * 31 + 7) & 3) === 0;
+      if (L.shutters && !h.door && !lost && state !== WINDOW_BOARDED) shutters(m, s, h, holes, L.shutters);
     }
     if (k === FRONT) front(m, b, s, L);
   });
@@ -730,7 +978,13 @@ function building(m: MeshBuilder, b: Building): void {
   const b0 = -b.hb + W;
   const b1 = b.hb - W;
   m.quad([a0, b0, F + 0.02], [a1, b0, F + 0.02], [a1, b1, F + 0.02], [a0, b1, F + 0.02], [0, 0, 1], FLOOR, MAT_BOARDS | MAT_INTERIOR);
-  m.quad([a0, b0, F + sh], [a1, b0, F + sh], [a1, b1, F + sh], [a0, b1, F + sh], [0, 0, -1], CEILING, MAT_PLAIN | MAT_INTERIOR);
+  const below = openingsBelow(b);
+  if (below.length > 0) {
+    const f = roofFrame(b);
+    holedPlane(m, f, -f.P + W, f.P - W, -f.Q + W, f.Q - W, F + sh, below, [0, 0, -1], CEILING, MAT_PLAIN | MAT_INTERIOR);
+  } else {
+    m.quad([a0, b0, F + sh], [a1, b0, F + sh], [a1, b1, F + sh], [a0, b1, F + sh], [0, 0, -1], CEILING, MAT_PLAIN | MAT_INTERIOR);
+  }
   for (const f of b.furniture) {
     const c = FURNITURE_COLOR[f.kind];
     m.box(f.a0, f.a1, f.b0, f.b1, F + 0.02, F + f.height, c, (f.kind === 'shelf' || f.kind === 'bin' ? MAT_PLAIN : MAT_BOARDS) | MAT_INTERIOR);
@@ -756,19 +1010,17 @@ function front(m: MeshBuilder, b: Building, s: Side, L: Look): void {
     }
     trimBoard(m, s, d.offset - d.width * 1.05 - 0.05, d.offset + d.width * 1.05 + 0.05, F + d.height + 0.08, F + d.height + 0.2, 0.15, [70, 70, 72], MAT_METAL, true);
   } else {
-    // A leaf swung open into the room, 75–110° from closed.
-    const hinge = (h & 1) === 0 ? 1 : -1;
-    const angle = ((75 + ((h >>> 1) % 36)) * Math.PI) / 180;
-    const ha = b.ha - WALL;
-    const hbp = d.offset + hinge * (d.width / 2 - 0.04);
-    const da = -Math.sin(angle);
-    const db = -hinge * Math.cos(angle);
-    leaf(m, ha - 0.03, hbp, da, db, d.width - 0.06, 0.045, F + 0.03, F + d.height - 0.03, L.door, MAT_PLAIN | MAT_INTERIOR);
-    if (b.porch === 0) {
-      const wide = b.kind === 'church' || b.kind === 'store' || b.kind === 'school' ? 0.8 : 0.35;
-      const depth = b.kind === 'church' ? 1.4 : 0.9;
-      m.box(b.ha, b.ha + depth, d.offset - d.width / 2 - wide, d.offset + d.width / 2 + wide, F - 0.25, F + 0.07, CONCRETE, MAT_PLAIN);
+    // A leaf swung open into the room, 75–110° from closed; ruins have lost theirs.
+    if (decayLevel(b) < 3 || ((h >>> 9) & 1) === 0) {
+      const hinge = (h & 1) === 0 ? 1 : -1;
+      const angle = ((75 + ((h >>> 1) % 36)) * Math.PI) / 180;
+      const ha = b.ha - WALL;
+      const hbp = d.offset + hinge * (d.width / 2 - 0.04);
+      const da = -Math.sin(angle);
+      const db = -hinge * Math.cos(angle);
+      leaf(m, ha - 0.03, hbp, da, db, d.width - 0.06, 0.045, F + 0.03, F + d.height - 0.03, L.door, MAT_PLAIN | MAT_INTERIOR);
     }
+    steps(m, b, d, F);
   }
   if (b.kind !== 'shop' && b.kind !== 'store' && b.kind !== 'gas') return;
   // Sign band over the ground floor, with a darker panel for the lettering.
@@ -794,6 +1046,14 @@ function front(m: MeshBuilder, b: Building, s: Side, L: Look): void {
     u += wide + 0.08;
   }
   if (L.awning) awning(m, s, u0 + 0.05, u1 - 0.05, F + 2.62, 1.3, L.awning);
+}
+
+/** The concrete step before a door without a porch. */
+function steps(m: MeshBuilder, b: Building, d: Building['door'], F: number): void {
+  if (b.porch > 0) return;
+  const wide = b.kind === 'church' || b.kind === 'store' || b.kind === 'school' ? 0.8 : 0.35;
+  const depth = b.kind === 'church' ? 1.4 : 0.9;
+  m.box(b.ha, b.ha + depth, d.offset - d.width / 2 - wide, d.offset + d.width / 2 + wide, F - 0.25, F + 0.07, CONCRETE, MAT_PLAIN);
 }
 
 /** A thin box from (a, b) along unit (da, db) for `length`, `thick` across, y0..y1 (an open door). */
@@ -926,7 +1186,7 @@ const CANOPY_SLAB = 0.7;
 function structure(m: MeshBuilder, s: Structure): void {
   m.frame(s);
   m.floor = s.base;
-  m.seed = (mix32(Math.round(s.x * 10) ^ Math.imul(Math.round(s.z * 10), 0x27d4eb2d), 0x51ed) % 255) - 127;
+  m.seed = lookBits(mix32(Math.round(s.x * 10) ^ Math.imul(Math.round(s.z * 10), 0x27d4eb2d), 0x51ed), 0);
   const y0 = s.base;
   if (s.kind === 'canopy') {
     const top = y0 + s.height;
@@ -985,28 +1245,234 @@ function localOf(s: Structure, p: Rect): [number, number, number, number] {
   return [a - p.ha, a + p.ha, b - p.hb, b + p.hb];
 }
 
+// --- Props (world/props.ts) --------------------------------------------------
+
+/** Ground height at a world point (the chunk's drawn terrain). */
+export type GroundSampler = (x: number, z: number) => number;
+
+const CAR_PAINT: readonly Color[] = [
+  [150, 58, 48],
+  [64, 92, 120],
+  [196, 180, 140],
+  [78, 104, 78],
+  [170, 150, 96],
+  [112, 110, 106],
+  [214, 210, 198],
+];
+const RUST: Color = [112, 62, 40];
+const TYRE: Color = [32, 31, 30];
+const CAR_GLASS: Color = [30, 38, 44];
+const POLE: Color = [96, 78, 60];
+const WIRE: Color = [28, 28, 30];
+const PICKET: Color = [222, 218, 204];
+const RAIL: Color = [128, 108, 84];
+
+function mixColor(a: Color, b: Color, t: number): Color {
+  return [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)];
+}
+
+/** A rusting car on its wheels: body, cabin with windows, bumpers. Local a points to its front. */
+function car(m: MeshBuilder, p: Prop, tint: Tint): void {
+  m.tiltA = p.tiltA;
+  m.tiltB = p.tiltB;
+  const y = p.base;
+  const h = p.seed;
+  let paint = mixColor(faded(pick(CAR_PAINT, h), 0.25), RUST, p.wear * 0.75);
+  if (tint === 1) paint = bleached(paint, 0.4);
+  // Flat tyres on some: the body sits lower on that side.
+  const flat = ((h >>> 8) & 3) === 0 ? 0.12 : 0;
+  for (const [wa, wb] of [[1.38, 0.74], [1.38, -0.74], [-1.38, 0.74], [-1.38, -0.74]] as const) {
+    const low = wb > 0 ? flat : 0;
+    m.box(wa - 0.32, wa + 0.32, wb - 0.13, wb + 0.13, y - 0.05, y + 0.62 - low, TYRE, MAT_PLAIN);
+  }
+  const b0 = y + 0.32;
+  const b1 = y + 0.95;
+  m.box(-2.2, 2.2, -0.88, 0.88, b0, b1, paint, MAT_METAL, true);
+  // Bumpers.
+  m.box(2.2, 2.28, -0.84, 0.84, b0 + 0.05, b0 + 0.22, [90, 88, 84], MAT_METAL);
+  m.box(-2.28, -2.2, -0.84, 0.84, b0 + 0.05, b0 + 0.22, [90, 88, 84], MAT_METAL);
+  // Cabin: sloped windscreen and rear window, glass sides, roof.
+  const c0 = b1;
+  const c1 = y + 1.48;
+  const fa0 = 1.05;
+  const fa1 = 0.3;
+  const ra0 = -1.3;
+  const ra1 = -1.0;
+  const w0 = 0.8;
+  const w1 = 0.7;
+  m.quad([fa1, -w1, c1], [ra1, -w1, c1], [ra1, w1, c1], [fa1, w1, c1], [0, 0, 1], paint, MAT_METAL);
+  m.quad([fa0, -w0, c0], [fa0, w0, c0], [fa1, w1, c1], [fa1, -w1, c1], [c1 - c0, 0, fa0 - fa1], CAR_GLASS, MAT_GLASS);
+  m.quad([ra0, -w0, c0], [ra0, w0, c0], [ra1, w1, c1], [ra1, -w1, c1], [-(c1 - c0), 0, ra1 - ra0], CAR_GLASS, MAT_GLASS);
+  for (const sgn of [-1, 1]) {
+    m.poly([[ra0, sgn * w0, c0], [fa0, sgn * w0, c0], [fa1, sgn * w1, c1], [ra1, sgn * w1, c1]], [0, sgn, 0.12], CAR_GLASS, MAT_GLASS);
+  }
+  m.tiltA = 0;
+  m.tiltB = 0;
+}
+
+/** A wooden pole with a cross-arm; wires sag to the next pole. */
+function pole(m: MeshBuilder, p: Prop, next: Prop | undefined): void {
+  const y = p.base;
+  const top = y + p.height;
+  const r = p.ha;
+  m.box(-r, r, -r, r, y - 0.3, top, POLE, MAT_BOARDS);
+  m.box(-0.06, 0.06, -0.95, 0.95, top - 0.62, top - 0.48, POLE, MAT_BOARDS, true);
+  for (const wb of [-0.8, 0, 0.8]) m.box(-0.04, 0.04, wb - 0.04, wb + 0.04, top - 0.48, top - 0.36, [190, 196, 190], MAT_PLAIN);
+  if (!next) return;
+  const na = localA(p, next.x, next.z);
+  const nb = localB(p, next.x, next.z);
+  const ny = next.base + next.height;
+  const SEG = 10;
+  const sag = 0.55;
+  for (const wb of [-0.8, 0, 0.8]) {
+    let prev: P3 = [0, wb, top - 0.36];
+    for (let k = 1; k <= SEG; k++) {
+      const t = k / SEG;
+      const cur: P3 = [na * t, nb * t + wb, top - 0.36 + (ny - top) * t - sag * 4 * t * (1 - t)];
+      beam(m, prev, cur, 0.035, 0.035, WIRE, MAT_PLAIN);
+      prev = cur;
+    }
+  }
+}
+
+/**
+ * A fence along local a (−ha..ha) following the ground: pickets on two rails,
+ * or posts and rails. Leaning fences tip about their foot.
+ */
+function fence(m: MeshBuilder, p: Prop, ground: GroundSampler, tint: Tint): void {
+  const lean = p.wear;
+  const cosL = 1 / Math.sqrt(1 + lean * lean);
+  const g = (a: number): number => ground(worldX(p, a, 0), worldZ(p, a, 0));
+  // A point `up` m up the fence at a, `out` m across it.
+  const P = (a: number, out: number, up: number, base: number): P3 => [a, out + lean * up, base + up * cosL];
+  let wood = p.style === 0 ? PICKET : RAIL;
+  if (lean !== 0) wood = faded(mixColor(wood, [120, 116, 108], 0.35), 0.2);
+  if (tint === 1) wood = bleached(wood, 0.4);
+  const H = p.height;
+  const L = p.ha;
+  // Posts every ~2.2 m, ends included.
+  const posts = Math.max(1, Math.round((2 * L) / 2.2));
+  const post = (a: number): void => {
+    const base = g(a) - 0.15;
+    const s = 0.05;
+    const up = H + 0.15 + 0.08;
+    const c = [P(a - s, -s, 0, base), P(a + s, -s, 0, base), P(a + s, s, 0, base), P(a - s, s, 0, base)];
+    const t = [P(a - s, -s, up, base), P(a + s, -s, up, base), P(a + s, s, up, base), P(a - s, s, up, base)];
+    prism(m, c, t, wood, MAT_BOARDS);
+  };
+  for (let k = 0; k <= posts; k++) post(-L + (2 * L * k) / posts);
+  // Rails between the posts, following the ground.
+  const rails = p.style === 0 ? [0.25, 0.75] : [0.4, 0.85];
+  for (let k = 0; k < posts; k++) {
+    const a0 = -L + (2 * L * k) / posts;
+    const a1 = -L + (2 * L * (k + 1)) / posts;
+    const g0 = g(a0);
+    const g1 = g(a1);
+    for (const r of rails) {
+      const out = p.style === 0 ? 0.07 : 0;
+      beam(m, P(a0, out, r, g0), P(a1, out, r, g1), 0.04, p.style === 0 ? 0.07 : 0.11, wood, MAT_BOARDS);
+    }
+  }
+  if (p.style !== 0) return;
+  // Pickets, pointed; leaning fences have lost some.
+  const pitch = 0.17;
+  const n = Math.floor((2 * L) / pitch);
+  for (let k = 0; k < n; k++) {
+    if (lean !== 0 && (mix32(p.seed, k) & 7) < 2) continue;
+    const a = -L + pitch * (k + 0.5);
+    const base = g(a) - 0.08;
+    const w = 0.045;
+    const top = H + 0.08 - 0.08;
+    const front = [P(a - w, 0, 0, base), P(a + w, 0, 0, base), P(a + w, 0, top, base), P(a, 0, top + 0.08, base), P(a - w, 0, top, base)];
+    m.poly(front, [0, -1, 0], wood, MAT_PLAIN);
+    const back = front.map((q): P3 => [q[0], q[1] + 0.025, q[2]]);
+    m.poly(back, [0, 1, 0], wood, MAT_PLAIN);
+  }
+}
+
+/** Four side faces and the top of a solid from its bottom and top corner rings (counter-clockwise from above). */
+function prism(m: MeshBuilder, bottom: readonly P3[], top: readonly P3[], c: Color, mat: number): void {
+  for (let k = 0; k < 4; k++) {
+    const a0 = bottom[k];
+    const a1 = bottom[(k + 1) % 4];
+    const t0 = top[k];
+    const t1 = top[(k + 1) % 4];
+    if (!a0 || !a1 || !t0 || !t1) continue;
+    // Outward: to the right of the edge seen from above (the ring runs counter-clockwise in (a, b)).
+    m.quad(a0, a1, t1, t0, [a1[1] - a0[1], a0[0] - a1[0], 0], c, mat);
+  }
+  m.poly(top, [0, 0, 1], c, mat);
+}
+
+/** A heap of broken masonry and boards against a ruined building's wall. */
+function rubble(m: MeshBuilder, p: Prop, wall: Color): void {
+  const h = p.seed;
+  const y = p.base;
+  const n = 6 + (h % 4);
+  for (let k = 0; k < n; k++) {
+    const r = (s: number): number => (mix32(h, k * 13 + s) & 1023) / 1023;
+    const la = 0.2 + 0.4 * r(1);
+    const lb = 0.15 + 0.25 * r(2);
+    const a = (r(3) * 2 - 1) * Math.max(0, p.ha - la);
+    const b = (r(4) * 2 - 1) * Math.max(0, p.hb - lb);
+    // Taller towards the middle of the heap.
+    const centre = 1 - Math.min(1, Math.hypot(a / (p.ha + 0.01), b / (p.hb + 0.01)));
+    const top = y + p.height * (0.35 + 0.65 * centre) * (0.6 + 0.4 * r(5));
+    const c = r(6) < 0.5 ? faded(wall, 0.3 + 0.3 * r(7)) : mixColor([150, 146, 138], [110, 104, 96], r(7));
+    m.box(a - la, a + la, b - lb, b + lb, y - 0.1, top, c, r(6) < 0.5 ? MAT_PLAIN : MAT_BRICK);
+  }
+  // A couple of boards on top, lying at an angle.
+  for (let k = 0; k < 2; k++) {
+    const r = (s: number): number => (mix32(h, 900 + k * 7 + s) & 1023) / 1023;
+    const a0 = -p.ha * r(1);
+    const a1 = p.ha * r(2);
+    beam(m, [a0, (r(3) - 0.5) * p.hb, y + p.height * 0.8], [a1, (r(4) - 0.5) * p.hb, y + p.height * 0.3], 0.18, 0.04, PLANK, MAT_BOARDS);
+  }
+}
+
+function prop(m: MeshBuilder, p: Prop, site: Site, ground: GroundSampler, tint: Tint): void {
+  m.frame(p);
+  m.floor = Number.isNaN(p.base) ? ground(p.x, p.z) : p.base;
+  m.seed = lookBits(p.seed, 0);
+  if (p.kind === 'car') car(m, p, tint);
+  else if (p.kind === 'pole') pole(m, p, site.props[p.style]);
+  else if (p.kind === 'fence') fence(m, p, ground, tint);
+  else {
+    const b = site.buildings[p.wear];
+    rubble(m, p, b ? look(b, tint).wall : PLASTER);
+  }
+}
+
 // --- Chunks -------------------------------------------------------------------
 
-/** Chunk (cx, cz) owning a point: buildings and structures go to the chunk holding their centre. */
+/** Chunk (cx, cz) owning a point: buildings, structures and props go to the chunk holding their centre. */
 export function ownerChunk(x: number, z: number): [number, number] {
   return [Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)];
 }
 
-/** Everything of the sites owned by chunk (cx, cz), or null if none. */
-export function buildTownMesh(sites: readonly Site[], cx: number, cz: number): TownMeshData | null {
+/** Everything of the sites owned by chunk (cx, cz), or null if none. `ground` places fences. */
+export function buildTownMesh(sites: readonly Site[], cx: number, cz: number, ground: GroundSampler): TownMeshData | null {
   const m = new MeshBuilder(cx * CHUNK_SIZE, cz * CHUNK_SIZE);
   let count = 0;
+  const mine = (x: number, z: number): boolean => {
+    const [ocx, ocz] = ownerChunk(x, z);
+    return ocx === cx && ocz === cz;
+  };
   for (const site of sites) {
+    const tint = biomeTint(site.biome);
     for (const b of site.buildings) {
-      const [ocx, ocz] = ownerChunk(b.x, b.z);
-      if (ocx !== cx || ocz !== cz) continue;
-      building(m, b);
+      if (!mine(b.x, b.z)) continue;
+      building(m, b, tint);
       count++;
     }
     for (const s of site.structures) {
-      const [ocx, ocz] = ownerChunk(s.x, s.z);
-      if (ocx !== cx || ocz !== cz) continue;
+      if (!mine(s.x, s.z)) continue;
       structure(m, s);
+      count++;
+    }
+    for (const p of site.props) {
+      if (!mine(p.x, p.z)) continue;
+      prop(m, p, site, ground, tint);
       count++;
     }
   }

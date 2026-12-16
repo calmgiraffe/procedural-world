@@ -22,6 +22,7 @@ import { Rng, deriveSeed, hash3, toUnit } from '../core/rng.ts';
 import { COARSE, type TerrainShape } from '../terrain/heightfield.ts';
 import { ISLAND } from '../terrain/island.ts';
 import { HALF_TURN_DIRECTIONS } from './geometry.ts';
+import { placeProps } from './props.ts';
 import { type Road, planRoads, trackReach } from './roads.ts';
 import {
   STREET_NODE,
@@ -444,6 +445,7 @@ export function planIsland(shape: TerrainShape, timing?: PlanTiming): IslandPlan
   }
   const t1 = performance.now();
   const roads = planRoads(shape, grid, sites);
+  for (const site of sites) site.props = placeProps(site, roads);
   if (timing) {
     timing.sites = t1 - t0;
     timing.roads = performance.now() - t1;

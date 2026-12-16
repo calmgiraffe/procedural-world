@@ -103,6 +103,8 @@ const PRESETS: Preset[] = [
   // Stage D (run with --query=island=2000): the large town from the air and at street level.
   { name: 'town-aerial', town: { kind: 'town' }, aboveGround: 75, yaw: 35, pitch: -24, back: 150, time: 10.5 },
   { name: 'town-street', town: { kind: 'town', street: true }, aboveGround: 1.7, yaw: 0, pitch: -2, time: 15.5 },
+  // D4: a holed roof (a hamlet house of seed 12345 on the 2 km island).
+  { name: 'roof-hole', x: -79, z: -1, aboveGround: 14, yaw: 30, pitch: -40, back: 14, time: 13 },
   // Stage R (run with --query=island=2000): roads and tracks.
   { name: 'road-aerial', road: { kind: 'road', where: 'mid' }, aboveGround: 45, yaw: 25, pitch: -30, back: 70, time: 10.5 },
   { name: 'road-ground', road: { kind: 'road', where: 'mid' }, aboveGround: 1.7, yaw: 0, pitch: -3, time: 15.5 },

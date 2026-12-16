@@ -72,7 +72,11 @@ export function generatedWorlds(seeds: readonly number[], sizes: readonly number
             for (let cx = Math.floor(q.x0 / CHUNK_SIZE); cx <= Math.floor(q.x1 / CHUNK_SIZE); cx++) set.set(key(cx, cz), [cx, cz]);
           }
         }
-        const things = plan.sites.reduce((n, s) => n + s.buildings.length + s.structures.length, 0);
+        // Props own the chunk holding their centre, like buildings.
+        for (const site of plan.sites) {
+          for (const r of site.props) set.set(key(Math.floor(r.x / CHUNK_SIZE), Math.floor(r.z / CHUNK_SIZE)), [Math.floor(r.x / CHUNK_SIZE), Math.floor(r.z / CHUNK_SIZE)]);
+        }
+        const things = plan.sites.reduce((n, s) => n + s.buildings.length + s.structures.length + s.props.length, 0);
         const pads = all.filter((q): q is RectPad => q.kind !== PAD_ROAD);
         const roads = all.filter((q): q is RoadPad => q.kind === PAD_ROAD);
         list.push({ seed, size, pads, roads, things, keys: [...set.values()], chunks: new Map() });

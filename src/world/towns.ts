@@ -29,6 +29,7 @@ import {
   worldZ,
 } from './geometry.ts';
 import type { LootKind } from './loot.ts';
+import type { Prop } from './props.ts';
 
 export type SiteKind = 'town' | 'village' | 'hamlet' | 'lone';
 export type SettlementKind = 'town' | 'village' | 'hamlet';
@@ -88,6 +89,8 @@ export interface Site {
   streets: Street[];
   buildings: Building[];
   structures: Structure[];
+  /** Cars, poles, fences and rubble (stage D4; see props.ts), placed after the roads. */
+  props: Prop[];
 }
 
 /** Rules every layout keeps. Planner limits sit inside the agreed checks, which allow 3 m of cut or fill. */
@@ -996,7 +999,7 @@ function finishSettlement(
     const d = pointRectDistance(s, dx, dz);
     if (!insideRect(s, dx + b.ax * (d + 0.05), dz + b.az * (d + 0.05), 1e-6)) return null;
   }
-  const site: Site = { id: 0, kind, x, z, ax, az, radius: 0, plain, biome: 0, streets, buildings: kept, structures: L.structures };
+  const site: Site = { id: 0, kind, x, z, ax, az, radius: 0, plain, biome: 0, streets, buildings: kept, structures: L.structures, props: [] };
   site.radius = siteRadius(site);
   return site;
 }
@@ -1051,6 +1054,7 @@ export function layoutLone(
       streets: [],
       buildings: [b],
       structures: [],
+      props: [],
     };
     site.radius = siteRadius(site);
     return site;
